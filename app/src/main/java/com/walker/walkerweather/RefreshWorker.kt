@@ -17,6 +17,12 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Auto-refresh schedule + alert-notification preferences (plain prefs). */
@@ -52,8 +58,25 @@ object AutoRefresh {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("speak_enabled", enabled).apply()
     }
 
+    fun honorDndEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("honor_dnd", false)
+
     fun setHonorDndEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("honor_dnd", enabled).apply()
+    }
+
+    fun followLocation(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("follow_location", false)
+
+    fun setFollowLocation(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("follow_location", enabled).apply()
+    }
+
+    fun dayPreviewEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("day_preview_enabled", false)
+
+    fun setDayPreviewEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("day_preview_enabled", enabled).apply()
     }
 }
 
@@ -98,6 +121,33 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                 notify(ctx, title, body, fingerprint.hashCode())
                 if (AutoRefresh.speakEnabled(ctx)) {
                     Speaker.speak(ctx, "$title. $body")
+                }
+            }
+            // Morning day preview: once per day, on the first worker run in the 7 AM hour.
+            if (AutoRefresh.dayPreviewEnabled(ctx)) {
+                val todayDate = LocalDate.now()
+                if (LocalTime.now().hour == 7 && prefs.getString("last_preview_date", null) != todayDate.toString()) {
+                    val day = data.daily.firstOrNull()
+                    val tempUnit = if (units == "us") "°F" else "°C"
+                    fun fmtTemp(v: Double?): String = v?.let { "${kotlin.math.round(it).toInt()}$tempUnit" } ?: "—"
+                    val rainHour = data.hourly.firstOrNull { (it.precipProbability ?: 0.0) >= 0.3 }
+                    val parts = mutableListOf<String>()
+                    if (day != null) parts += "High ${fmtTemp(day.tempHigh)} · Low ${fmtTemp(day.tempLow)}"
+                    if (rainHour != null) {
+                        val rainTime = Instant.ofEpochSecond(rainHour.epoch).atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("h a", Locale.ROOT))
+                        parts += "Rain likely around $rainTime"
+                    }
+                    if (data.alerts.isNotEmpty()) parts += "${data.alerts.size} weather alert(s) active"
+                    if (parts.isNotEmpty()) {
+                        val title = "Today's weather 🌤️"
+                        val body = parts.joinToString(". ") + "."
+                        notify(ctx, title, body, ("preview" + todayDate).hashCode())
+                        if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
+                            Speaker.speak(ctx, "$title. $body")
+                        }
+                        prefs.edit().putString("last_preview_date", todayDate.toString()).apply()
+                    }
                 }
             }
             prefs.edit().putString("alert_fingerprint", fingerprint).apply()

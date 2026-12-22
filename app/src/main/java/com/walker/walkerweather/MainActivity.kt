@@ -2,6 +2,7 @@ package com.walker.walkerweather
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.LocationManager
@@ -19,6 +20,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -177,6 +184,9 @@ fun App(
     var notifOn by remember { mutableStateOf(false) }
     var speakOn by remember { mutableStateOf(false) }
     var honorDndOn by remember { mutableStateOf(false) }
+    var followOn by remember { mutableStateOf(false) }
+    var dayPreviewOn by remember { mutableStateOf(false) }
+    var followLocationPending by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
     var places by remember { mutableStateOf(loadPlaces(appContext)) }
     var currentPlace by remember { mutableStateOf(currentPlaceName(appContext)) }
@@ -200,8 +210,16 @@ fun App(
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) fillFromLastKnownLocation()
-        else Toast.makeText(appContext, "Location permission not granted — enter coordinates manually.", Toast.LENGTH_LONG).show()
+        if (granted) {
+            fillFromLastKnownLocation()
+            if (followLocationPending) {
+                followLocationPending = false
+                followOn = true
+            }
+        } else {
+            followLocationPending = false
+            Toast.makeText(appContext, "Location permission not granted — enter coordinates manually.", Toast.LENGTH_LONG).show()
+        }
     }
     val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -229,6 +247,8 @@ fun App(
         notifOn = AutoRefresh.notificationsEnabled(appContext)
         speakOn = AutoRefresh.speakEnabled(appContext)
         honorDndOn = Speaker.honorDndEnabled(appContext)
+        followOn = AutoRefresh.followLocation(appContext)
+        dayPreviewOn = AutoRefresh.dayPreviewEnabled(appContext)
         settingsError = ""
         pendingPlaceName = currentPlace
         placeSearchInput = ""
@@ -244,6 +264,27 @@ fun App(
         } else {
             fillFromLastKnownLocation()
         }
+    }
+
+    fun shareWeather() {
+        val d = state.data ?: return
+        val tempUnit = if (repository.units() == "us") "°F" else "°C"
+        val temp = d.currently["temperature"]?.toDoubleOrNull()?.let { kotlin.math.round(it).toInt() }
+        val (emoji, label) = conditionDisplay(d.currently["icon"] ?: "")
+        val today = d.daily.firstOrNull()
+        val lines = listOfNotNull(
+            "🌤️ Walker Weather — ${currentPlace.ifBlank { placeLabel }}",
+            temp?.let { "$emoji $it$tempUnit · ${d.currently["summary"] ?: label}" },
+            today?.let { "High ${today.tempHigh?.roundToInt() ?: "—"}° · Low ${today.tempLow?.roundToInt() ?: "—"}°" },
+            rainSoonText(d.hourly),
+            if (d.alerts.isNotEmpty()) "⚠️ ${d.alerts.size} weather alert(s) active" else null
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Walker Weather")
+            putExtra(Intent.EXTRA_TEXT, lines.joinToString("\n"))
+        }
+        appContext.startActivity(Intent.createChooser(intent, "Share weather"))
     }
 
     fun checkForUpdates() {
@@ -320,6 +361,7 @@ fun App(
             TopAppBar(
                 title = { Text("Walker Weather") },
                 actions = {
+                    TextButton(enabled = state.data != null, onClick = { shareWeather() }) { Text("↗ Share") }
                     TextButton(
                         enabled = !state.loading && repository.apiKey().isNotBlank(),
                         onClick = { scope.launch { repository.refresh() } }
@@ -562,7 +604,11 @@ fun App(
                         }
                     }
 
+                    state.aqi?.let { AqiCard(it) }
+
                     TemperatureChartCard(data.hourly)
+
+                    SunArcCard(data.daily.firstOrNull())
 
                     RadarCard(latitude = data.latitude, longitude = data.longitude)
 
@@ -686,6 +732,16 @@ fun App(
                     OutlinedButton(onClick = { useDeviceLocation() }, modifier = Modifier.fillMaxWidth()) {
                         Text("📍 Use my location")
                     }
+                    SettingsSwitchRow("Follow my location", "Update coordinates from device location on each refresh", followOn) { on ->
+                        if (on && Build.VERSION.SDK_INT >= 23 &&
+                            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            followLocationPending = true
+                            locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                        } else {
+                            followOn = on
+                        }
+                    }
                     OutlinedTextField(
                         placeSearchInput, { placeSearchInput = it },
                         label = { Text("Search city") },
@@ -798,6 +854,7 @@ fun App(
                     }
                     SettingsSwitchRow("Speak alerts aloud", "Announce new alerts with the device voice", speakOn) { speakOn = it }
                     SettingsSwitchRow("Respect Do Not Disturb", "Voice announcements only speak while DND is off", honorDndOn) { honorDndOn = it }
+                    SettingsSwitchRow("Morning day preview", "7 AM summary (needs auto-refresh on)", dayPreviewOn) { dayPreviewOn = it }
                     OutlinedButton(
                         onClick = {
                             scope.launch {
@@ -834,6 +891,8 @@ fun App(
                             AutoRefresh.setNotificationsEnabled(appContext, notifOn)
                             AutoRefresh.setSpeakEnabled(appContext, speakOn)
                             AutoRefresh.setHonorDndEnabled(appContext, honorDndOn)
+                            AutoRefresh.setFollowLocation(appContext, followOn)
+                            AutoRefresh.setDayPreviewEnabled(appContext, dayPreviewOn)
                             settingsOpen = false
                             scope.launch { repository.refresh() }
                         }
@@ -968,15 +1027,172 @@ private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
     )
 }
 
+private fun rainSoonText(hourly: List<HourEntry>): String {
+    val next = hourly.take(12)
+    val firstWet = next.indexOfFirst { (it.precipProbability ?: 0.0) >= 0.3 }
+    return when {
+        firstWet == 0 -> "Rain likely in the next hour"
+        firstWet > 0 -> "Dry for about ${firstWet}h, then rain around ${epochTime(next[firstWet].epoch, "h a")}"
+        else -> "Dry for the next 12 hours"
+    }
+}
+
+private fun aqiColor(value: Double): Color = when {
+    value <= 50 -> Color(0xFF2EAB66)
+    value <= 100 -> Color(0xFFE8B93C)
+    value <= 150 -> Color(0xFFF08C2E)
+    value <= 200 -> Color(0xFFE05B4B)
+    value <= 300 -> Color(0xFF8E5EA2)
+    else -> Color(0xFF7E0023)
+}
+
+private fun aqiCategory(value: Int): String = when {
+    value <= 50 -> "Good"
+    value <= 100 -> "Moderate"
+    value <= 150 -> "Unhealthy for sensitive groups"
+    value <= 200 -> "Unhealthy"
+    value <= 300 -> "Very unhealthy"
+    else -> "Hazardous"
+}
+
+@Composable
+private fun AqiCard(aqi: AirQuality) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Air quality",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                val value = aqi.aqi
+                if (value != null) {
+                    Surface(color = aqiColor(value.toDouble()), shape = RoundedCornerShape(50)) {
+                        Text(
+                            "$value",
+                            Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            val value = aqi.aqi
+            if (value == null) {
+                Text(
+                    "No AQI data for this location right now.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    aqiCategory(value) + (aqi.pm25?.let { " · PM2.5 ${it.roundToInt()} µg/m³" } ?: ""),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Box(
+                    Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Box(
+                        Modifier.fillMaxHeight().fillMaxWidth((value / 300f).coerceIn(0f, 1f))
+                            .clip(RoundedCornerShape(50))
+                            .background(aqiColor(value.toDouble()))
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Good", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Hazardous", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (aqi.hourly.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().height(36.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        aqi.hourly.forEach { (_, hourAqi) ->
+                            Box(
+                                Modifier.weight(1f)
+                                    .height(maxOf(3.0, hourAqi / 300.0 * 36).toInt().dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(aqiColor(hourAqi))
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(epochTime(aqi.hourly.first().first, "h a"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(epochTime(aqi.hourly.last().first, "h a"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SunArcCard(day: DayEntry?) {
+    if (day == null || day.sunriseEpoch <= 0 || day.sunsetEpoch <= day.sunriseEpoch) return
+    val nowSec = System.currentTimeMillis() / 1000
+    val fraction = ((nowSec - day.sunriseEpoch).toFloat() / (day.sunsetEpoch - day.sunriseEpoch)).coerceIn(0f, 1f)
+    val daylightMins = ((day.sunsetEpoch - day.sunriseEpoch) / 60).toInt()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Sun path", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Canvas(Modifier.fillMaxWidth().height(120.dp)) {
+                val r = minOf(size.width / 2f, size.height * 0.95f)
+                val center = Offset(size.width / 2f, size.height * 0.92f)
+                drawArc(
+                    color = Color(0xFFFFC94D).copy(alpha = 0.5f),
+                    startAngle = 180f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(center.x - r, center.y - r),
+                    size = Size(r * 2, r * 2),
+                    style = Stroke(width = 3f)
+                )
+                drawLine(Color(0xFF808080), Offset(0f, center.y), Offset(size.width, center.y), strokeWidth = 2f)
+                val angleRad = Math.PI * (1 - fraction)
+                val sx = center.x + (r * kotlin.math.cos(angleRad)).toFloat()
+                val sy = center.y - (r * kotlin.math.sin(angleRad)).toFloat()
+                drawCircle(Color(0xFFFFC94D).copy(alpha = 0.35f), radius = 16f, center = Offset(sx, sy))
+                drawCircle(Color(0xFFFFC94D), radius = 9f, center = Offset(sx, sy))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("🌅 ${epochTime(day.sunriseEpoch, "h:mm a")}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "${daylightMins / 60}h ${daylightMins % 60}m daylight",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text("${epochTime(day.sunsetEpoch, "h:mm a")} 🌇", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @Composable
 private fun TemperatureChartCard(hourly: List<HourEntry>) {
     val points = hourly.take(24).mapNotNull { entry -> entry.temperature?.let { entry.epoch to it } }
     if (points.size < 2) return
+    var selectedIndex by remember { mutableIntStateOf(-1) }
     val lineColor = MaterialTheme.colorScheme.primary
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Temperature — next 24 hours", style = MaterialTheme.typography.titleSmall)
-            Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+            Canvas(
+                Modifier.fillMaxWidth().height(110.dp).pointerInput(points.size) {
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            selectedIndex = (offset.x / size.width * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1)
+                        },
+                        onDrag = { change, _ ->
+                            selectedIndex = (change.position.x / size.width * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1)
+                            change.consume()
+                        }
+                    )
+                }
+            ) {
                 val minT = points.minOf { it.second }
                 val maxT = points.maxOf { it.second }
                 val range = maxOf(maxT - minT, 1.0)
@@ -1006,8 +1222,25 @@ private fun TemperatureChartCard(hourly: List<HourEntry>) {
                 scaled.filterIndexed { index, _ -> index % 3 == 0 }.forEach { point ->
                     drawCircle(lineColor, radius = 4f, center = point)
                 }
+                if (selectedIndex in scaled.indices) {
+                    val p = scaled[selectedIndex]
+                    drawLine(lineColor.copy(alpha = 0.5f), Offset(p.x, 0f), Offset(p.x, size.height), strokeWidth = 2f)
+                    drawCircle(lineColor, radius = 6f, center = p)
+                    drawCircle(Color.White, radius = 3f, center = p)
+                }
             }
-            Text("Bars: precipitation chance", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                if (selectedIndex in points.indices) {
+                    val (epoch, temp) = points[selectedIndex]
+                    val precip = hourly.getOrNull(selectedIndex)?.precipProbability
+                        ?.let { if (it <= 1.0) (it * 100).roundToInt() else it.roundToInt() }
+                    "${epochTime(epoch, "h a")} · ${temp.roundToInt()}°" + (precip?.let { " · 💧$it%" } ?: "")
+                } else {
+                    "Drag to scrub · bars: precipitation chance · ${rainSoonText(hourly)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

@@ -1,6 +1,10 @@
 package com.walker.walkerweather
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
 import androidx.glance.appwidget.updateAll
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
@@ -51,8 +55,15 @@ data class WeatherData(
     val longitude: Double
 )
 
+data class AirQuality(
+    val aqi: Int?,
+    val pm25: Double?,
+    val hourly: List<Pair<Long, Double>>
+)
+
 data class WeatherUiState(
     val data: WeatherData? = null,
+    val aqi: AirQuality? = null,
     val loading: Boolean = false,
     val error: String? = null,
     val fetchedAt: Long? = null,
@@ -160,6 +171,46 @@ object WeatherApi {
         )
     }
 
+    /** Current + next-12-hours US AQI / PM2.5 from the free Open-Meteo air-quality API. */
+    fun fetchAqi(latitude: Double, longitude: Double): AirQuality? {
+        val url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$latitude&longitude=$longitude" +
+            "&hourly=pm2_5,us_aqi&current=us_aqi,pm2_5&timezone=auto"
+        val text = try {
+            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 15_000
+                setRequestProperty("Accept", "application/json")
+            }
+            if (connection.responseCode !in 200..299) return null
+            connection.inputStream.bufferedReader().use { it.readText() }
+        } catch (e: Exception) {
+            return null
+        }
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val current = root.optJSONObject("current")
+        val hourlyObj = root.optJSONObject("hourly")
+        val times = hourlyObj?.optJSONArray("time")
+        val aqis = hourlyObj?.optJSONArray("us_aqi")
+        val hours = mutableListOf<Pair<Long, Double>>()
+        if (times != null && aqis != null) {
+            val nowTrunc = java.time.LocalDateTime.now().withMinute(0).withSecond(0).withNano(0)
+            for (i in 0 until times.length()) {
+                val whenParsed = runCatching { java.time.LocalDateTime.parse(times.optString(i)) }.getOrNull() ?: continue
+                if (whenParsed.isBefore(nowTrunc)) continue
+                val aqiValue = aqis.optDouble(i, Double.NaN)
+                if (!aqiValue.isNaN()) hours += whenParsed.atZone(java.time.ZoneId.systemDefault()).toEpochSecond() to aqiValue
+                if (hours.size >= 12) break
+            }
+        }
+        fun JSONObject.optDOrNull(key: String): Double? =
+            if (isNull(key)) null else opt(key)?.toString()?.toDoubleOrNull()
+        return AirQuality(
+            aqi = current?.optDOrNull("us_aqi")?.let { kotlin.math.round(it).toInt() },
+            pm25 = current?.optDOrNull("pm2_5"),
+            hourly = hours
+        )
+    }
+
     fun alertFingerprint(data: WeatherData): String =
         data.alerts.joinToString("|") { "${it.title}|${it.startEpoch}|${it.endEpoch}" }
 
@@ -210,11 +261,31 @@ class WeatherRepository(context: Context) {
             .apply()
     }
 
+    /** Coordinates to fetch for, honouring the follow-my-location preference. */
+    private fun resolveCoordinates(): Pair<String, String> {
+        var lat = latitude()
+        var lon = longitude()
+        if (AutoRefresh.followLocation(appContext) &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        ) {
+            val lm = appContext.getSystemService(LocationManager::class.java)
+            val loc = lm?.let { manager ->
+                listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                    .firstNotNullOfOrNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+            }
+            if (loc != null) {
+                lat = "%.5f".format(java.util.Locale.ROOT, loc.latitude)
+                lon = "%.5f".format(java.util.Locale.ROOT, loc.longitude)
+                saveSettings(apiKey(), lat, lon, units())
+            }
+        }
+        return lat to lon
+    }
+
     suspend fun refresh() {
         if (_state.value.loading) return
         val key = apiKey()
-        val lat = latitude()
-        val lon = longitude()
+        val (lat, lon) = resolveCoordinates()
         if (key.isBlank() || lat.isBlank() || lon.isBlank()) {
             _state.value = _state.value.copy(error = "Add your Pirate Weather API key and location in Settings.")
             return
@@ -225,8 +296,14 @@ class WeatherRepository(context: Context) {
             val data = withContext(Dispatchers.IO) { WeatherApi.parse(raw) }
             WeatherApi.saveCache(appContext, raw)
             try { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(appContext) } catch (e: Exception) { }
+            val aqi = withContext(Dispatchers.IO) {
+                val la = lat.toDoubleOrNull()
+                val lo = lon.toDoubleOrNull()
+                if (la == null || lo == null) null else runCatching { WeatherApi.fetchAqi(la, lo) }.getOrNull()
+            }
             _state.value = WeatherUiState(
                 data = data,
+                aqi = aqi,
                 loading = false,
                 error = null,
                 fetchedAt = System.currentTimeMillis(),
