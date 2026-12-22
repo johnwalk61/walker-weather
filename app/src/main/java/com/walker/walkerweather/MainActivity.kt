@@ -549,6 +549,29 @@ fun App(
                         }
                     }
 
+                    // Rain starting soon (mirrors Walker Info): first upcoming hour at >=50% precip chance.
+                    val rainSoon = data.hourly.drop(1).firstOrNull { entry ->
+                        val p = entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
+                        p >= 0.5
+                    }
+                    if (rainSoon != null) {
+                        val rainPct = ((rainSoon.precipProbability ?: 0.0).let { if (it <= 1.0) it * 100 else it }).roundToInt()
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                        ) {
+                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("🌧", style = MaterialTheme.typography.titleLarge)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "Rain likely starting around ${epochTime(rainSoon.epoch, "EEE h:mm a")} ($rainPct% chance)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
+                    }
+
                     // Alerts
                     if (data.alerts.isNotEmpty()) {
                         Text("⚠️ Alerts (${data.alerts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
