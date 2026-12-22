@@ -111,8 +111,8 @@ object WeatherApi {
             val windUnit = when (units) { "us", "uk2" -> "mph"; "ca" -> "kmh"; else -> "ms" }
             val precipUnit = if (units == "us") "inch" else "mm"
             "https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude" +
-                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv" +
-                "&hourly=temperature_2m,apparent_temperature,dew_point_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,cloud_cover,pressure_msl,uv,is_day,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility" +
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index" +
+                "&hourly=temperature_2m,apparent_temperature,dew_point_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,cloud_cover,pressure_msl,uv_index,is_day,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility" +
                 "&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max" +
                 "&temperature_unit=$tempUnit&wind_speed_unit=$windUnit&precipitation_unit=$precipUnit" +
                 "&timezone=auto&forecast_days=10"
@@ -130,7 +130,7 @@ object WeatherApi {
         if (code !in 200..299) {
             val body = runCatching { connection.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
             val snippet = body.replace(Regex("\\s+"), " ").trim().take(160).ifBlank { "no response body" }
-            throw IOException("Pirate Weather API returned $code: $snippet")
+            throw IOException("${if (provider == "openmeteo") "Open-Meteo" else "Pirate Weather"} API returned $code: $snippet")
         }
         return connection.inputStream.bufferedReader().use { it.readText() }
     }
@@ -320,7 +320,7 @@ object WeatherApi {
         putNum("windBearing", current.optD("wind_direction_10m"))
         putNum("pressure", current.optD("surface_pressure") ?: current.optD("pressure_msl"))
         current.optD("cloud_cover")?.let { currently["cloudCover"] = (it / 100.0).toString() }
-        putNum("uvIndex", current.optD("uv"))
+        putNum("uvIndex", current.optD("uv_index"))
         putNum("precipIntensity", current.optD("precipitation"))
         currently["icon"] = icon
         currently["summary"] = iconLabel(icon)
@@ -357,7 +357,7 @@ object WeatherApi {
                     apparentTemperature = hv("apparent_temperature"),
                     dewPoint = hv("dew_point_2m"),
                     humidity = hv("relative_humidity_2m")?.let { it / 100.0 },
-                    uvIndex = hv("uv"),
+                    uvIndex = hv("uv_index"),
                     precipIntensity = hv("precipitation"),
                     precipAccumulation = null,
                     windGust = hv("wind_gusts_10m"),
@@ -366,10 +366,18 @@ object WeatherApi {
                 )
                 if (hourly.size >= 48) break
             }
-            // Current-hour visibility from the hourly series when available.
+            // Current UV + visibility from the hourly series at the current hour.
+            val currentEntry = hourly.firstOrNull { it.epoch <= nowSec } ?: hourly.firstOrNull()
+            currentEntry?.uvIndex?.let { currently["uvIndex"] = it.toString() }
             val visArr = hourlyArray("visibility")
-            val vis = visArr?.optDouble(0)
-            if (vis != null && !vis.isNaN()) currently["visibility"] = (vis / 1000.0).toString()
+            if (visArr != null) {
+                var visIndex = 0
+                for (idx in 0 until times.length()) {
+                    if (localEpoch(times.optString(idx)) <= nowSec) visIndex = idx else break
+                }
+                val vis = visArr.optDouble(visIndex)
+                if (!vis.isNaN()) currently["visibility"] = (vis / 1000.0).toString()
+            }
         }
 
         val dailyObj = root.optJSONObject("daily")
