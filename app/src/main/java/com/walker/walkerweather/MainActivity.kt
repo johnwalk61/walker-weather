@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -312,6 +313,8 @@ fun App(
         }
     }
 
+    val scrollState = rememberScrollState()
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -384,7 +387,7 @@ fun App(
                 val distUnit = if (units == "us" || units == "uk2") "mi" else "km"
                 val pressureUnit = if (units == "us") "inHg" else "hPa"
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+                    Modifier.fillMaxSize().verticalScroll(scrollState).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -443,25 +446,30 @@ fun App(
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("NOW", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             val (emoji, conditionLabel) = conditionDisplay(data.currently["icon"] ?: "")
+                            // Overcast-style: hero temp shrinks as the content scrolls up.
+                            val shrinkDistancePx = with(LocalDensity.current) { 140.dp.toPx() }
+                            val collapseProgress = (scrollState.value / shrinkDistancePx).coerceIn(0f, 1f)
+                            val heroTempSize = 120f + (52f - 120f) * collapseProgress
+                            val heroEmojiSize = 36f + (20f - 36f) * collapseProgress
                             Column(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                Modifier.fillMaxWidth().padding(vertical = (8f - 6f * collapseProgress).dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(emoji, style = MaterialTheme.typography.displaySmall)
+                                Text(emoji, fontSize = heroEmojiSize.sp)
                                 Row(verticalAlignment = Alignment.Top) {
                                     Text(
                                         formatNum(data.currently["temperature"]),
                                         fontFamily = TallTempFontFamily,
-                                        fontSize = 120.sp,
-                                        lineHeight = 104.sp,
-                                        letterSpacing = (-4).sp
+                                        fontSize = heroTempSize.sp,
+                                        lineHeight = (heroTempSize * 0.87f).sp,
+                                        letterSpacing = ((-4f + 3f * collapseProgress).sp)
                                     )
                                     Text(
                                         tempUnit,
                                         fontFamily = TallTempFontFamily,
-                                        fontSize = 36.sp,
-                                        lineHeight = 36.sp,
-                                        modifier = Modifier.padding(top = 14.dp)
+                                        fontSize = (36f + (20f - 36f) * collapseProgress).sp,
+                                        lineHeight = (36f + (20f - 36f) * collapseProgress).sp,
+                                        modifier = Modifier.padding(top = (14f - 8f * collapseProgress).dp)
                                     )
                                 }
                                 Text(
