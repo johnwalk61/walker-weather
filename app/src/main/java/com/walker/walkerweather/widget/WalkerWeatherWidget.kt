@@ -29,6 +29,7 @@ import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
@@ -46,6 +47,10 @@ import kotlin.math.roundToInt
 
 /** Home-screen widget: current temperature/condition, today's high/low, next precip chance. */
 class WalkerWeatherWidget : GlanceAppWidget() {
+    // Exact gives us the real size on every resize (like Overcast), so the
+    // temperature bitmap and forecast strip can be sized to fit.
+    override val sizeMode = androidx.glance.appwidget.SizeMode.Exact
+
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val saved = WeatherApi.loadCache(context)
@@ -101,16 +106,13 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                     } else {
                         // Scale the tall temperature to the actual widget height.
                         val widgetSize = LocalSize.current
-                        // Strip only when there is genuinely room: reserve space for
-                        // padding + labels + strip, and show it only if the temperature
-                        // still gets at least 110dp — on tall widgets it keeps its full 60%.
-                        val heightAfterStripReserve = widgetSize.height - 135.dp
-                        val showStrip = stripMode != "off" && heightAfterStripReserve >= 110.dp
-                        val tempHeight = if (showStrip) {
-                            minOf(widgetSize.height * 0.60f, heightAfterStripReserve)
-                        } else {
-                            widgetSize.height * 0.60f
-                        }.coerceAtLeast(36.dp)
+                        // Like Overcast: the forecast strip gets a share of the height
+                        // once the widget is tall enough; temperature takes the rest.
+                        val showStrip = stripMode != "off" && widgetSize.height >= 100.dp
+                        val forecastHeight = if (showStrip) (widgetSize.height * 0.36f).coerceIn(56.dp, 120.dp) else 0.dp
+                        val forecastGap = if (showStrip) 6.dp else 0.dp
+                        val labelsReserve = if (nextPrecip != null) 56.dp else 40.dp
+                        val tempHeight = (widgetSize.height - 24.dp - labelsReserve - forecastHeight - forecastGap).coerceAtLeast(36.dp)
                         val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                             Configuration.UI_MODE_NIGHT_YES
                         val tempBitmap = remember(temp, widgetSize) {
@@ -123,7 +125,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                 color = if (useLightText || isNight) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                             when (iconStyle) {
                                 "none" -> {}
                                 "symbols" -> {
@@ -166,7 +168,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                             Image(
                                 provider = ImageProvider(tempBitmap),
                                 contentDescription = null,
-                                modifier = GlanceModifier.height(tempHeight)
+                                modifier = GlanceModifier.fillMaxHeight()
                             )
                         }
                         Text(
@@ -191,7 +193,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                             Box(GlanceModifier.fillMaxWidth().height(1.dp).background(subColor)) {}
                             Spacer(modifier = GlanceModifier.height(6.dp))
                             if (stripMode == "hours") {
-                                Row(GlanceModifier.fillMaxWidth()) {
+                                Row(GlanceModifier.fillMaxWidth().height(forecastHeight), verticalAlignment = Alignment.Bottom) {
                                     data.hourly.drop(1).take(4).forEach { hour ->
                                         val (hEmoji, _) = conditionDisplay(hour.icon)
                                         Column(
@@ -211,7 +213,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     }
                                 }
                             } else {
-                                Row(GlanceModifier.fillMaxWidth()) {
+                                Row(GlanceModifier.fillMaxWidth().height(forecastHeight), verticalAlignment = Alignment.Bottom) {
                                     data.daily.drop(1).take(3).forEach { day ->
                                         val (dEmoji, _) = conditionDisplay(day.icon)
                                         Column(
