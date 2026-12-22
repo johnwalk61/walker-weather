@@ -101,9 +101,11 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             val lat = securePrefs.getString("latitude", "") ?: ""
             val lon = securePrefs.getString("longitude", "") ?: ""
             val units = securePrefs.getString("units", "si") ?: "si"
-            if (apiKey.isBlank() || lat.isBlank() || lon.isBlank()) return@withContext Result.success()
+            val storedProvider = securePrefs.getString("provider", "pirate") ?: "pirate"
+            val provider = if (storedProvider == "pirate" && apiKey.isBlank()) "openmeteo" else storedProvider
+            if ((provider == "pirate" && apiKey.isBlank()) || lat.isBlank() || lon.isBlank()) return@withContext Result.success()
 
-            val raw = WeatherApi.fetchRaw(apiKey, lat, lon, units)
+            val raw = WeatherApi.fetchRaw(apiKey, lat, lon, units, provider)
             val data = WeatherApi.parse(raw)
             WeatherApi.saveCache(ctx, raw)
             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(ctx)

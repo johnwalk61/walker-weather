@@ -185,6 +185,7 @@ fun App(
     var latInput by remember { mutableStateOf("") }
     var lonInput by remember { mutableStateOf("") }
     var unitsInput by remember { mutableStateOf("si") }
+    var providerInput by remember { mutableStateOf("pirate") }
     var intervalInput by remember { mutableIntStateOf(30) }
     var notifOn by remember { mutableStateOf(false) }
     var speakOn by remember { mutableStateOf(false) }
@@ -257,6 +258,7 @@ fun App(
         latInput = repository.latitude()
         lonInput = repository.longitude()
         unitsInput = repository.units()
+        providerInput = repository.provider()
         intervalInput = AutoRefresh.intervalMinutes(appContext)
         notifOn = AutoRefresh.notificationsEnabled(appContext)
         speakOn = AutoRefresh.speakEnabled(appContext)
@@ -320,14 +322,14 @@ fun App(
     }
 
     LaunchedEffect(Unit) {
-        if (repository.apiKey().isNotBlank()) repository.refresh()
+        if (!(repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank())) repository.refresh()
     }
 
     // Retry on resume if we have never successfully loaded data.
     DisposableEffect(Unit) {
         val activity = appContext as? ComponentActivity
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && state.data == null && repository.apiKey().isNotBlank()) {
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && state.data == null && !(repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank())) {
                 scope.launch { repository.refresh() }
             }
         }
@@ -374,6 +376,9 @@ fun App(
     }
 
     val scrollState = rememberScrollState()
+    var chartSelectedIndex by remember { mutableIntStateOf(-1) }
+    var selectedHour by remember { mutableStateOf<HourEntry?>(null) }
+    var selectedDay by remember { mutableStateOf<DayEntry?>(null) }
 
     Scaffold(
         topBar = {
@@ -382,7 +387,7 @@ fun App(
                 actions = {
                     TextButton(enabled = state.data != null, onClick = { shareWeather() }) { Text("↗ Share") }
                     TextButton(
-                        enabled = !state.loading && repository.apiKey().isNotBlank(),
+                        enabled = !state.loading && !(repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank()),
                         onClick = { scope.launch { repository.refresh() } }
                     ) { Text("⟳ Update") }
                     IconButton(onClick = { openSettings() }) {
@@ -402,7 +407,7 @@ fun App(
             onRefresh = { scope.launch { repository.refresh() } },
             modifier = Modifier.fillMaxSize()
         ) {
-            if (repository.apiKey().isBlank()) {
+            if (repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank()) {
                 Column(
                     Modifier.fillMaxSize().padding(24.dp),
                     verticalArrangement = Arrangement.Center,
@@ -516,10 +521,26 @@ fun App(
                                 Modifier.fillMaxWidth().padding(vertical = (8f - 6f * collapseProgress).dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                WeatherGlyph(icon = data.currently["icon"] ?: "", style = iconStyle, size = heroEmojiSize.dp)
+                                val scrubHour = if (chartSelectedIndex > 0) data.hourly.getOrNull(chartSelectedIndex) else null
+                                if (scrubHour != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier.clickable { chartSelectedIndex = -1 }
+                                    ) {
+                                        Text(
+                                            "Preview ${epochTime(scrubHour.epoch, "h a")} ✕",
+                                            Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                }
+                                WeatherGlyph(icon = scrubHour?.icon ?: (data.currently["icon"] ?: ""), style = iconStyle, size = heroEmojiSize.dp)
                                 Row(verticalAlignment = Alignment.Top) {
                                     Text(
-                                        formatNum(data.currently["temperature"]),
+                                        scrubHour?.temperature?.let { formatNum(it.toString()) } ?: formatNum(data.currently["temperature"]),
                                         fontFamily = TallTempFontFamily,
                                         fontSize = heroTempSize.sp,
                                         lineHeight = (heroTempSize * 0.87f).sp,
@@ -534,11 +555,16 @@ fun App(
                                     )
                                 }
                                 Text(
-                                    data.currently["summary"]?.ifBlank { conditionLabel } ?: conditionLabel,
+                                    scrubHour?.summary?.takeIf { it.isNotBlank() }
+                                        ?: (data.currently["summary"]?.ifBlank { conditionLabel } ?: conditionLabel),
                                     style = MaterialTheme.typography.titleLarge
                                 )
                                 Text(
-                                    "Feels like ${formatNum(data.currently["apparentTemperature"])}$tempUnit",
+                                    if (scrubHour != null) {
+                                        "💧${percentText(scrubHour.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: "")} precip"
+                                    } else {
+                                        "Feels like ${formatNum(data.currently["apparentTemperature"])}$tempUnit"
+                                    },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -564,6 +590,9 @@ fun App(
                                 DetailRow("Sunset", epochTime(today.sunsetEpoch, "h:mm a"))
                             }
                             DetailRow("Moon", moonPhaseText(LocalDate.now()))
+                            state.storm?.let { stormData ->
+                                stormRiskLabel(stormData)?.let { label -> DetailRow("Storm risk", label) }
+                            }
                         }
                         }
                     }
@@ -648,9 +677,13 @@ fun App(
 
                     state.aqi?.let { AqiCard(it) }
 
-                    TemperatureChartCard(data.hourly)
+                    state.marine?.let { MarineCard(it, repository.units()) }
+
+                    TemperatureChartCard(data.hourly, chartSelectedIndex) { chartSelectedIndex = it }
 
                     SunArcCard(data.daily.firstOrNull())
+
+                    ActivitiesCard(data.hourly, data.daily.firstOrNull(), repository.units())
 
                     RadarCard(latitude = data.latitude, longitude = data.longitude)
 
@@ -658,7 +691,7 @@ fun App(
                     Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(data.hourly) { hour ->
-                            Card(Modifier.width(88.dp)) {
+                            Card(Modifier.width(88.dp).clickable { selectedHour = hour }) {
                                 Column(
                                     Modifier.padding(10.dp).fillMaxWidth(),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -685,7 +718,7 @@ fun App(
                     Text("Next days", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(data.daily) { day ->
-                            Card(Modifier.width(128.dp)) {
+                            Card(Modifier.width(128.dp).clickable { selectedDay = day }) {
                                 Column(
                                     Modifier.padding(12.dp).fillMaxWidth(),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -727,6 +760,52 @@ fun App(
         }
     }
 
+    selectedHour?.let { hour ->
+        AlertDialog(
+            onDismissRequest = { selectedHour = null },
+            title = { Text(epochTime(hour.epoch, "EEE h:mm a")) },
+            text = {
+                Column {
+                    DetailRow("Temperature", "${formatNum(hour.temperature?.toString())}°")
+                    hour.apparentTemperature?.let { DetailRow("Feels like", "${formatNum(it.toString())}°") }
+                    DetailRow("Precip chance", percentText(hour.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: ""))
+                    hour.precipIntensity?.let { DetailRow("Precip rate", "${formatNum(it.toString())} ${if (repository.units() == "us") "in/h" else "mm/h"}") }
+                    hour.precipAccumulation?.let { DetailRow("Precip amount", "${formatNum(it.toString())} ${if (repository.units() == "us") "in" else "mm"}") }
+                    hour.humidity?.let { DetailRow("Humidity", percentText(it.toString())) }
+                    hour.uvIndex?.let { DetailRow("UV index", formatNum(it.toString(), 0)) }
+                    hour.dewPoint?.let { DetailRow("Dew point", "${formatNum(it.toString())}°") }
+                    hour.windSpeed?.let { DetailRow("Wind", "${formatNum(it.toString())} ${windUnitFor(repository.units())}") }
+                    hour.windGust?.let { DetailRow("Gusts", "${formatNum(it.toString())} ${windUnitFor(repository.units())}") }
+                    hour.cloudCover?.let { DetailRow("Cloud cover", percentText(it.toString())) }
+                    hour.pressure?.let { DetailRow("Pressure", "${formatNum(it.toString())} ${if (repository.units() == "us") "inHg" else "hPa"}") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedHour = null }) { Text("Done") } }
+        )
+    }
+
+    selectedDay?.let { day ->
+        AlertDialog(
+            onDismissRequest = { selectedDay = null },
+            title = { Text(epochTime(day.epoch, "EEEE, MMM d")) },
+            text = {
+                Column {
+                    DetailRow("High / Low", "${day.tempHigh?.let { formatNum(it.toString(), 0) } ?: "—"}° / ${day.tempLow?.let { formatNum(it.toString(), 0) } ?: "—"}°")
+                    day.apparentHigh?.let { DetailRow("Feels high", "${formatNum(it.toString())}°") }
+                    day.apparentLow?.let { DetailRow("Feels low", "${formatNum(it.toString())}°") }
+                    DetailRow("Precip chance", percentText(day.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: ""))
+                    day.precipAccumulation?.let { DetailRow("Precip total", "${formatNum(it.toString())} ${if (repository.units() == "us") "in" else "mm"}") }
+                    day.windSpeed?.let { DetailRow("Wind", "${formatNum(it.toString())} ${windUnitFor(repository.units())}") }
+                    day.windGust?.let { DetailRow("Gusts", "${formatNum(it.toString())} ${windUnitFor(repository.units())}") }
+                    day.uvIndex?.let { DetailRow("UV max", formatNum(it.toString(), 0)) }
+                    if (day.sunriseEpoch > 0) DetailRow("Sunrise", epochTime(day.sunriseEpoch, "h:mm a"))
+                    if (day.sunsetEpoch > 0) DetailRow("Sunset", epochTime(day.sunsetEpoch, "h:mm a"))
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedDay = null }) { Text("Done") } }
+        )
+    }
+
     if (appUpdate != null && !updateDismissed) {
         UpdateAvailableDialog(appUpdate!!) { updateDismissed = true }
     }
@@ -753,6 +832,25 @@ fun App(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text("Forecast provider", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("pirate" to "Pirate Weather", "openmeteo" to "Open-Meteo (no key)").forEach { (value, label) ->
+                            FilterChip(selected = providerInput == value, onClick = { providerInput = value }, label = { Text(label) })
+                        }
+                    }
+                    if (providerInput == "pirate" && apiKeyInput.isBlank()) {
+                        Text(
+                            "No key saved — Open-Meteo will be used until you add one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    } else if (providerInput == "openmeteo") {
+                        Text(
+                            "Open-Meteo needs no API key. Weather alerts are Pirate-only.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
                             latInput, { latInput = it; pendingPlaceName = "" },
@@ -952,11 +1050,10 @@ fun App(
                     val lat = latInput.trim().toDoubleOrNull()
                     val lon = lonInput.trim().toDoubleOrNull()
                     when {
-                        apiKeyInput.isBlank() -> settingsError = "Enter your Pirate Weather API key."
                         lat == null || lat !in -90.0..90.0 -> settingsError = "Latitude must be between -90 and 90."
                         lon == null || lon !in -180.0..180.0 -> settingsError = "Longitude must be between -180 and 180."
                         else -> {
-                            repository.saveSettings(apiKeyInput, latInput, lonInput, unitsInput)
+                            repository.saveSettings(apiKeyInput, latInput, lonInput, unitsInput, providerInput)
                             setCurrentPlace(appContext, pendingPlaceName)
                             currentPlace = pendingPlaceName
                             AutoRefresh.setInterval(appContext, intervalInput)
@@ -1250,10 +1347,13 @@ private fun SunArcCard(day: DayEntry?) {
 }
 
 @Composable
-private fun TemperatureChartCard(hourly: List<HourEntry>) {
+private fun TemperatureChartCard(
+    hourly: List<HourEntry>,
+    selectedIndex: Int,
+    onSelectedIndexChange: (Int) -> Unit
+) {
     val points = hourly.take(24).mapNotNull { entry -> entry.temperature?.let { entry.epoch to it } }
     if (points.size < 2) return
-    var selectedIndex by remember { mutableIntStateOf(-1) }
     val lineColor = MaterialTheme.colorScheme.primary
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1262,10 +1362,10 @@ private fun TemperatureChartCard(hourly: List<HourEntry>) {
                 Modifier.fillMaxWidth().height(110.dp).pointerInput(points.size) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            selectedIndex = (offset.x / size.width * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1)
+                            onSelectedIndexChange((offset.x / size.width * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1))
                         },
                         onDrag = { change, _ ->
-                            selectedIndex = (change.position.x / size.width * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1)
+                            onSelectedIndexChange((change.position.x / size.width * (points.size - 1)).roundToInt().coerceIn(0, points.size - 1))
                             change.consume()
                         }
                     )
@@ -1459,6 +1559,179 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWeatherGlyph(ic
 }
 
 @Composable
+private fun MarineCard(marine: MarineData, units: String) {
+    val heightM = marine.heightM ?: return
+    val heightText = if (units == "us") "${(heightM * 3.281).roundToInt()} ft" else "${"%.1f".format(heightM)} m"
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("🌊 Lake waves", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(heightText, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        "Period ${marine.periodS?.roundToInt() ?: "—"}s",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        compass(marine.directionDeg),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (marine.hourly.isNotEmpty()) {
+                val maxH = maxOf(marine.hourly.maxOf { it.second }, 0.1)
+                Row(
+                    Modifier.fillMaxWidth().height(36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    marine.hourly.forEach { (_, h) ->
+                        Box(
+                            Modifier.weight(1f)
+                                .height(maxOf(3.0, h / maxH * 36).toInt().dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(epochTime(marine.hourly.first().first, "h a"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(epochTime(marine.hourly.last().first, "h a"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Text(
+                "Waves: Open-Meteo Marine",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivitiesCard(hourly: List<HourEntry>, today: DayEntry?, units: String) {
+    if (hourly.size < 3) return
+    fun toCelsius(v: Double?): Double? = v?.let { if (units == "us") (it - 32) * 5.0 / 9.0 else it }
+    fun toKmh(v: Double?): Double? = v?.let {
+        when (units) {
+            "us", "uk2" -> it * 1.60934
+            "ca" -> it
+            else -> it * 3.6
+        }
+    }
+    fun normProb(v: Double?): Double = v?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
+    data class Act(val name: String, val emoji: String, val window: Int)
+    val acts = listOf(
+        Act("Running", "🏃", 3),
+        Act("Cycling", "🚴", 3),
+        Act("Laundry", "🧺", 6),
+        Act("Stargazing", "✨", 3)
+    )
+
+    fun score(act: Act, start: Int): Double? {
+        val window = hourly.drop(start).take(act.window)
+        if (window.size < act.window) return null
+        fun avg(sel: (HourEntry) -> Double?): Double? =
+            window.mapNotNull(sel).takeIf { it.isNotEmpty() }?.average()
+        val temp = avg { toCelsius(it.temperature) } ?: return null
+        val rainChance = window.maxOf { normProb(it.precipProbability) } * 100
+        val rainMm = window.sumOf { (it.precipIntensity ?: 0.0) * if (units == "us") 25.4 else 1.0 }
+        val wind = avg { toKmh(it.windSpeed) } ?: 0.0
+        val humidity = (avg { it.humidity } ?: 0.6) * 100
+        val uv = avg { it.uvIndex } ?: 0.0
+        val cloud = (avg { it.cloudCover } ?: 0.5) * 100
+        var score = 10.0
+        fun outside(v: Double, lo: Double, hi: Double, per: Double) {
+            if (v < lo) score -= (lo - v) * per
+            if (v > hi) score -= (v - hi) * per
+        }
+        val first = window.first()
+        val isDay = today != null && today.sunriseEpoch > 0 && first.epoch in today.sunriseEpoch until today.sunsetEpoch
+        when (act.name) {
+            "Running" -> {
+                outside(temp, 6.0, 20.0, 0.4)
+                score -= rainChance / 15 + rainMm * 1.5
+                if (wind > 25) score -= (wind - 25) / 5
+                if (humidity > 80) score -= (humidity - 80) / 8
+                if (uv > 6) score -= (uv - 6) * 0.6
+            }
+            "Cycling" -> {
+                outside(temp, 10.0, 25.0, 0.35)
+                score -= rainChance / 12 + rainMm * 2
+                if (wind > 15) score -= (wind - 15) / 4
+            }
+            "Laundry" -> {
+                score -= rainChance / 8 + rainMm * 3
+                if (humidity > 60) score -= (humidity - 60) / 6
+                if (wind < 5) score -= 1.5
+                if (temp < 10) score -= (10 - temp) * 0.3
+                score -= cloud / 40
+                if (!isDay) score -= 3
+            }
+            "Stargazing" -> {
+                score -= cloud / 10
+                score -= rainChance / 15
+                score -= moonIllumination(LocalDate.now()) * 3
+                if (isDay) score -= 2
+            }
+        }
+        return score.coerceIn(0.0, 10.0)
+    }
+
+    fun ratingColor(s: Double): Color = when {
+        s >= 8 -> Color(0xFF2EAB66)
+        s >= 6 -> Color(0xFF7ED491)
+        s >= 4 -> Color(0xFFFFD166)
+        else -> Color(0xFFFF8A6B)
+    }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Activities", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            acts.forEach { act ->
+                val current = score(act, 0)
+                var bestStart = 0
+                var bestScore = -1.0
+                for (start in 0..minOf(24 - act.window, hourly.size - act.window)) {
+                    val s = score(act, start) ?: continue
+                    if (s > bestScore) {
+                        bestScore = s
+                        bestStart = start
+                    }
+                }
+                if (current != null && bestScore >= 0) {
+                    val bestHour = hourly.getOrNull(bestStart)
+                    val bestEnd = hourly.getOrNull(bestStart + act.window - 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "${act.emoji} ${act.name}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "${current.roundToInt()}/10",
+                                color = ratingColor(current),
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            if (bestHour != null && bestEnd != null) {
+                                Text(
+                                    "Best ${epochTime(bestHour.epoch, "h a")}–${epochTime(bestEnd.epoch, "h a")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DetailRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -1553,6 +1826,33 @@ private fun httpGetText(url: String): String? = try {
     else connection.inputStream.bufferedReader().use { it.readText() }
 } catch (e: Exception) {
     null
+}
+
+private fun moonIllumination(date: LocalDate): Double {
+    val synodic = 29.53058867
+    val knownNewMoon = LocalDate.of(2000, 1, 6).toEpochDay().toDouble()
+    val age = (((date.toEpochDay() - knownNewMoon) % synodic) + synodic) % synodic
+    return (1 - kotlin.math.cos(2 * Math.PI * age / synodic)) / 2
+}
+
+private fun stormRiskLabel(storm: StormRiskData): String? {
+    val cape = storm.cape
+    val lightning = storm.lightning ?: 0.0
+    if (cape == null && storm.lightning == null) return null
+    val base = when {
+        cape == null || cape < 300 -> "Low"
+        cape < 1000 -> "Moderate"
+        cape < 2500 -> "High"
+        else -> "Very high"
+    }
+    val label = if (lightning > 0 && base == "Low") "Moderate" else base
+    return if (cape != null) "$label (CAPE ${cape.roundToInt()})" else label
+}
+
+private fun windUnitFor(units: String): String = when (units) {
+    "us", "uk2" -> "mph"
+    "ca" -> "km/h"
+    else -> "m/s"
 }
 
 private fun moonPhaseText(date: LocalDate): String {
