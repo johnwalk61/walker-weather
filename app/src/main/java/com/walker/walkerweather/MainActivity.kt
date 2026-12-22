@@ -556,6 +556,8 @@ fun App(
 
                     TemperatureChartCard(data.hourly)
 
+                    RadarCard(latitude = data.latitude, longitude = data.longitude)
+
                     // Hourly strip
                     Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
