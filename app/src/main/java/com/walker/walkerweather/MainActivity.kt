@@ -1,0 +1,729 @@
+package com.walker.walkerweather
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+class MainActivity : ComponentActivity() {
+    private lateinit var repository: WeatherRepository
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        repository = WeatherRepository(this)
+        val preferences = getSharedPreferences("walker_weather_preferences", MODE_PRIVATE)
+        setContent {
+            val systemDark = isSystemInDarkTheme()
+            var darkTheme by remember { mutableStateOf(preferences.getBoolean("dark_theme", systemDark)) }
+            MaterialTheme(colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()) {
+                App(
+                    repository = repository,
+                    darkTheme = darkTheme,
+                    onDarkThemeChange = { enabled ->
+                        darkTheme = enabled
+                        preferences.edit().putBoolean("dark_theme", enabled).apply()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun App(
+    repository: WeatherRepository,
+    darkTheme: Boolean,
+    onDarkThemeChange: (Boolean) -> Unit
+) {
+    val state by repository.state.collectAsState()
+    val appContext = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var settingsOpen by remember { mutableStateOf(false) }
+    var placeLabel by remember { mutableStateOf("") }
+
+    // Settings form state (loaded from prefs each time the dialog opens).
+    var apiKeyInput by remember { mutableStateOf("") }
+    var latInput by remember { mutableStateOf("") }
+    var lonInput by remember { mutableStateOf("") }
+    var unitsInput by remember { mutableStateOf("si") }
+    var intervalInput by remember { mutableIntStateOf(30) }
+    var notifOn by remember { mutableStateOf(false) }
+    var speakOn by remember { mutableStateOf(false) }
+    var honorDndOn by remember { mutableStateOf(false) }
+    var settingsError by remember { mutableStateOf("") }
+
+    fun fillFromLastKnownLocation() {
+        val lm = appContext.getSystemService(LocationManager::class.java)
+        val loc = lm?.let { manager ->
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .firstNotNullOfOrNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+        }
+        if (loc == null) {
+            Toast.makeText(appContext, "No recent device location — enter coordinates manually.", Toast.LENGTH_LONG).show()
+        } else {
+            latInput = "%.5f".format(Locale.ROOT, loc.latitude)
+            lonInput = "%.5f".format(Locale.ROOT, loc.longitude)
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) fillFromLastKnownLocation()
+        else Toast.makeText(appContext, "Location permission not granted — enter coordinates manually.", Toast.LENGTH_LONG).show()
+    }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            notifOn = true
+        } else {
+            Toast.makeText(appContext, "Notifications not granted — weather alerts stay off.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun openSettings() {
+        apiKeyInput = repository.apiKey()
+        latInput = repository.latitude()
+        lonInput = repository.longitude()
+        unitsInput = repository.units()
+        intervalInput = AutoRefresh.intervalMinutes(appContext)
+        notifOn = AutoRefresh.notificationsEnabled(appContext)
+        speakOn = AutoRefresh.speakEnabled(appContext)
+        honorDndOn = Speaker.honorDndEnabled(appContext)
+        settingsError = ""
+        settingsOpen = true
+    }
+
+    fun useDeviceLocation() {
+        if (Build.VERSION.SDK_INT >= 23 &&
+            ContextCompat.checkSelfPermission(appContext, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+        ) {
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+        } else {
+            fillFromLastKnownLocation()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (repository.apiKey().isNotBlank()) repository.refresh()
+    }
+
+    // Retry on resume if we have never successfully loaded data.
+    DisposableEffect(Unit) {
+        val activity = appContext as? ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && state.data == null && repository.apiKey().isNotBlank()) {
+                scope.launch { repository.refresh() }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    val data = state.data
+    LaunchedEffect(data?.latitude, data?.longitude) {
+        val lat = data?.latitude
+        val lon = data?.longitude
+        placeLabel = if (lat == null || lon == null) {
+            ""
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val results = Geocoder(appContext, Locale.getDefault()).getFromLocation(lat, lon, 1)
+                    val place = results?.firstOrNull()
+                    val city = place?.locality ?: place?.subAdminArea ?: ""
+                    val area = place?.adminArea ?: ""
+                    listOf(city, area).filter { it.isNotBlank() }.joinToString(", ")
+                }.getOrNull().orEmpty()
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Walker Weather") },
+                actions = {
+                    TextButton(
+                        enabled = !state.loading && repository.apiKey().isNotBlank(),
+                        onClick = { scope.launch { repository.refresh() } }
+                    ) { Text("⟳ Update") }
+                    IconButton(onClick = { openSettings() }) {
+                        Text("⚙", style = MaterialTheme.typography.headlineSmall)
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.loading,
+            onRefresh = { scope.launch { repository.refresh() } },
+            modifier = Modifier.padding(padding).fillMaxSize()
+        ) {
+            if (repository.apiKey().isBlank()) {
+                Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("🌤️", style = MaterialTheme.typography.displayMedium)
+                    Spacer(Modifier.height(16.dp))
+                    Text("Welcome to Walker Weather", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Add your free Pirate Weather API key and a location in Settings, then tap Update to load current conditions, hourly and daily forecasts, and alerts.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = { openSettings() }) { Text("Open settings") }
+                }
+            } else if (data == null) {
+                Column(
+                    Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (state.loading) {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(16.dp))
+                        Text("Loading weather…", style = MaterialTheme.typography.bodyLarge)
+                    } else {
+                        Text("🌧️", style = MaterialTheme.typography.displayMedium)
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            state.error ?: "No weather data yet. Tap ⟳ Update to load it.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { scope.launch { repository.refresh() } }) { Text("⟳ Update now") }
+                    }
+                }
+            } else {
+                val units = repository.units()
+                val tempUnit = if (units == "us") "°F" else "°C"
+                val windUnit = when (units) { "us", "uk2" -> "mph"; "ca" -> "km/h"; else -> "m/s" }
+                val distUnit = if (units == "us" || units == "uk2") "mi" else "km"
+                val pressureUnit = if (units == "us") "inHg" else "hPa"
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                placeLabel.ifBlank { "%.4f, %.4f".format(Locale.ROOT, data.latitude, data.longitude) },
+                                style = MaterialTheme.typography.headlineSmall,
+                                maxLines = 1
+                            )
+                            Text(
+                                "Updated ${formatClock(state.fetchedAt)}${state.fetchedAt?.let { " (${ageText(it)})" }.orEmpty()}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        if (state.fromCache) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text("Cached", Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    if (state.error != null) {
+                        Card(
+                            Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                        ) {
+                            Text(
+                                "Update failed: ${state.error}" + if (state.fromCache || state.fetchedAt != null) " Showing last good data." else "",
+                                Modifier.padding(12.dp),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
+                    // Current conditions
+                    Card(Modifier.fillMaxWidth()) {
+                        Box {
+                            WeatherEffectLayer(icon = data.currently["icon"] ?: "", modifier = Modifier.matchParentSize())
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("NOW", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            val (emoji, conditionLabel) = conditionDisplay(data.currently["icon"] ?: "")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(emoji, style = MaterialTheme.typography.displayMedium)
+                                Spacer(Modifier.width(16.dp))
+                                Column {
+                                    Text(
+                                        "${formatNum(data.currently["temperature"])}$tempUnit",
+                                        style = MaterialTheme.typography.displaySmall
+                                    )
+                                    Text(
+                                        data.currently["summary"]?.ifBlank { conditionLabel } ?: conditionLabel,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "Feels like ${formatNum(data.currently["apparentTemperature"])}$tempUnit",
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                            DetailRow("Humidity", percentText(data.currently["humidity"]))
+                            DetailRow(
+                                "Wind",
+                                "${formatNum(data.currently["windSpeed"])} $windUnit ${compass(data.currently["windBearing"]?.toDoubleOrNull())}".trim()
+                            )
+                            DetailRow("Gusts", "${formatNum(data.currently["windGust"])} $windUnit")
+                            DetailRow("Dew point", "${formatNum(data.currently["dewPoint"])}$tempUnit")
+                            DetailRow("Pressure", "${formatNum(data.currently["pressure"])} $pressureUnit")
+                            DetailRow("UV index", formatNum(data.currently["uvIndex"], 0))
+                            DetailRow("Visibility", "${formatNum(data.currently["visibility"])} $distUnit")
+                            DetailRow("Cloud cover", percentText(data.currently["cloudCover"]))
+                            DetailRow("Precip chance", percentText(data.currently["precipProbability"]))
+                            val today = data.daily.firstOrNull()
+                            if (today != null && today.sunriseEpoch > 0) {
+                                DetailRow("Sunrise", epochTime(today.sunriseEpoch, "h:mm a"))
+                            }
+                            if (today != null && today.sunsetEpoch > 0) {
+                                DetailRow("Sunset", epochTime(today.sunsetEpoch, "h:mm a"))
+                            }
+                        }
+                        }
+                    }
+
+                    // Alerts
+                    if (data.alerts.isNotEmpty()) {
+                        Text("⚠️ Alerts (${data.alerts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        data.alerts.forEach { alert ->
+                            Card(
+                                Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                            ) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            alert.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (alert.severity.isNotBlank()) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.error,
+                                                shape = RoundedCornerShape(50)
+                                            ) {
+                                                Text(
+                                                    alert.severity.uppercase(Locale.ROOT),
+                                                    Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onError
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        "${epochTime(alert.startEpoch, "EEE h:mm a")} – ${epochTime(alert.endEpoch, "EEE h:mm a")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    if (alert.description.isNotBlank()) {
+                                        Text(
+                                            alert.description,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    if (alert.areas.isNotBlank()) {
+                                        Text(
+                                            "Areas: ${alert.areas}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Hourly strip
+                    Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(data.hourly) { hour ->
+                            val (emoji, _) = conditionDisplay(hour.icon)
+                            Card(Modifier.width(88.dp)) {
+                                Column(
+                                    Modifier.padding(10.dp).fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(epochTime(hour.epoch, "h a"), style = MaterialTheme.typography.labelLarge)
+                                    Text(emoji, style = MaterialTheme.typography.headlineSmall)
+                                    Text(
+                                        hour.temperature?.let { "${it.roundToInt()}°" } ?: "—",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    )
+                                    Text(
+                                        "💧${percentText(hour.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: "")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Daily strip
+                    Text("Next days", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(data.daily) { day ->
+                            val (emoji, _) = conditionDisplay(day.icon)
+                            Card(Modifier.width(128.dp)) {
+                                Column(
+                                    Modifier.padding(12.dp).fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(epochTime(day.epoch, "EEE"), style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                                    Text(epochTime(day.epoch, "MMM d"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(emoji, style = MaterialTheme.typography.headlineSmall)
+                                    Text(
+                                        "${day.tempHigh?.roundToInt() ?: "—"}° / ${day.tempLow?.roundToInt() ?: "—"}°",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    )
+                                    Text(
+                                        "💧${percentText(day.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: "")}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "💨 ${day.windSpeed?.let { "${it.roundToInt()} $windUnit" } ?: "—"}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        "Data: Pirate Weather API" + (state.fetchedAt?.let { " · updated ${formatClock(it)}" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    if (settingsOpen) {
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("Walker Weather settings") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        apiKeyInput, { apiKeyInput = it },
+                        label = { Text("Pirate Weather API key") },
+                        placeholder = { Text("Enter your API key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Text(
+                        "Get a free key at pirateweather.net — stored only on this device (encrypted).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            latInput, { latInput = it },
+                            label = { Text("Latitude") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            lonInput, { lonInput = it },
+                            label = { Text("Longitude") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                    }
+                    OutlinedButton(onClick = { useDeviceLocation() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("📍 Use my location")
+                    }
+                    Text("Units", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("si" to "°C · m/s", "us" to "°F · mph", "ca" to "°C · km/h", "uk2" to "°C · mph").forEach { (value, label) ->
+                            FilterChip(selected = unitsInput == value, onClick = { unitsInput = value }, label = { Text(label) })
+                        }
+                    }
+                    Text("Auto-refresh", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour").forEach { (value, label) ->
+                            FilterChip(selected = intervalInput == value, onClick = { intervalInput = value }, label = { Text(label) })
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Alert notifications", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "New Pirate Weather alerts (needs an auto-refresh interval above)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = notifOn,
+                            onCheckedChange = { on ->
+                                notifOn = on
+                                if (on && Build.VERSION.SDK_INT >= 33 &&
+                                    ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        )
+                    }
+                    SettingsSwitchRow("Speak alerts aloud", "Announce new alerts with the device voice", speakOn) { speakOn = it }
+                    SettingsSwitchRow("Respect Do Not Disturb", "Voice announcements only speak while DND is off", honorDndOn) { honorDndOn = it }
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                Speaker.speak(appContext, "Walker Weather test voice. Weather alert announcements will sound like this.", userInitiated = true)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Test voice") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Dark theme", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Switch(checked = darkTheme, onCheckedChange = { onDarkThemeChange(it) })
+                    }
+                    if (settingsError.isNotBlank()) {
+                        Text(settingsError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val lat = latInput.trim().toDoubleOrNull()
+                    val lon = lonInput.trim().toDoubleOrNull()
+                    when {
+                        apiKeyInput.isBlank() -> settingsError = "Enter your Pirate Weather API key."
+                        lat == null || lat !in -90.0..90.0 -> settingsError = "Latitude must be between -90 and 90."
+                        lon == null || lon !in -180.0..180.0 -> settingsError = "Longitude must be between -180 and 180."
+                        else -> {
+                            repository.saveSettings(apiKeyInput, latInput, lonInput, unitsInput)
+                            AutoRefresh.setInterval(appContext, intervalInput)
+                            AutoRefresh.setNotificationsEnabled(appContext, notifOn)
+                            AutoRefresh.setSpeakEnabled(appContext, speakOn)
+                            AutoRefresh.setHonorDndEnabled(appContext, honorDndOn)
+                            settingsOpen = false
+                            scope.launch { repository.refresh() }
+                        }
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { settingsOpen = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+/** Animated weather backdrop (rain streaks, drifting snow, sun glow, stars)
+ *  drawn behind the current-conditions card, inspired by Overcast's effects. */
+@Composable
+private fun WeatherEffectLayer(icon: String, modifier: Modifier = Modifier) {
+    val effect = when (icon) {
+        "rain", "drizzle", "thunderstorm", "hail" -> "rain"
+        "snow", "sleet" -> "snow"
+        "clear-day" -> "sun"
+        "clear-night" -> "stars"
+        else -> "none"
+    }
+    if (effect == "none") return
+    val duration = if (effect == "rain") 650 else 5000
+    val transition = rememberInfiniteTransition(label = "weather-effect")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = duration, easing = LinearEasing), RepeatMode.Restart),
+        label = "weather-effect-progress"
+    )
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        when (effect) {
+            "sun" -> {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xFFFFC94D).copy(alpha = 0.35f), Color.Transparent),
+                        center = Offset(w * 0.85f, h * 0.15f),
+                        radius = w * 0.55f
+                    ),
+                    radius = w * 0.55f,
+                    center = Offset(w * 0.85f, h * 0.15f)
+                )
+            }
+            "stars" -> {
+                for (i in 0 until 60) {
+                    val x = ((i * 137) % 1000) / 1000f * w
+                    val y = ((i * 89) % 1000) / 1000f * h
+                    drawCircle(Color.White.copy(alpha = 0.25f + (i % 5) * 0.12f), radius = 1.6f, center = Offset(x, y))
+                }
+            }
+            "rain" -> {
+                val count = (w / 14).toInt().coerceIn(40, 140)
+                for (i in 0 until count) {
+                    val seedX = ((i * 97) % 1000) / 1000f
+                    val seedY = ((i * 57) % 1000) / 1000f
+                    val x = seedX * w
+                    val y = ((seedY + progress) % 1f) * h
+                    drawLine(Color(0xFF7FB2E5).copy(alpha = 0.35f), Offset(x, y), Offset(x - 4f, y + 14f), strokeWidth = 2f)
+                }
+            }
+            "snow" -> {
+                val count = (w / 16).toInt().coerceIn(30, 110)
+                val drift = kotlin.math.sin(progress * 6.283f)
+                for (i in 0 until count) {
+                    val seedX = ((i * 131) % 1000) / 1000f
+                    val seedY = ((i * 71) % 1000) / 1000f
+                    val x = (seedX * w + drift * 10f * (i % 3 + 1)).coerceIn(0f, w)
+                    val y = ((seedY + progress) % 1f) * h
+                    drawCircle(Color.White.copy(alpha = 0.75f), radius = 2f + (i % 3), center = Offset(x, y))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun conditionDisplay(icon: String): Pair<String, String> = when (icon) {
+    "clear-day" -> "☀️" to "Clear"
+    "clear-night" -> "🌙" to "Clear"
+    "partly-cloudy-day" -> "⛅" to "Partly cloudy"
+    "partly-cloudy-night" -> "☁️" to "Partly cloudy"
+    "cloudy" -> "☁️" to "Cloudy"
+    "overcast" -> "☁️" to "Overcast"
+    "rain" -> "🌧️" to "Rain"
+    "drizzle" -> "🌦️" to "Drizzle"
+    "snow" -> "❄️" to "Snow"
+    "sleet" -> "🌨️" to "Sleet"
+    "fog" -> "🌫️" to "Fog"
+    "wind" -> "💨" to "Windy"
+    "hail" -> "🧊" to "Hail"
+    "thunderstorm" -> "⛈️" to "Thunderstorm"
+    "tornado" -> "🌪️" to "Tornado"
+    else -> "🌡️" to icon.replace('-', ' ').replaceFirstChar { it.uppercase() }
+}
+
+private fun formatNum(raw: String?, decimals: Int = 1): String {
+    val value = raw?.toDoubleOrNull() ?: return "—"
+    return "%.${decimals}f".format(Locale.ROOT, value)
+}
+
+private fun percentText(raw: String?): String {
+    val value = raw?.toDoubleOrNull() ?: return "—"
+    val pct = if (value <= 1.0) value * 100 else value
+    return "${pct.roundToInt()}%"
+}
+
+private fun compass(degrees: Double?): String {
+    if (degrees == null) return ""
+    val names = listOf("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
+    val index = ((degrees / 22.5).roundToInt() % 16 + 16) % 16
+    return names[index]
+}
+
+private fun epochTime(epochSeconds: Long, pattern: String): String =
+    Instant.ofEpochSecond(epochSeconds).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern(pattern, Locale.ROOT))
+
+private fun formatClock(millis: Long?): String {
+    if (millis == null || millis <= 0) return "never"
+    return Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("h:mm a", Locale.ROOT))
+}
+
+private fun ageText(millis: Long): String {
+    val seconds = ((System.currentTimeMillis() - millis) / 1000).coerceAtLeast(0)
+    return when {
+        seconds < 60 -> "just now"
+        seconds < 3600 -> "${seconds / 60} min ago"
+        seconds < 86400 -> "${seconds / 3600}h ago"
+        else -> "${seconds / 86400}d ago"
+    }
+}

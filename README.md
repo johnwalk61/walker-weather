@@ -1,0 +1,39 @@
+# Walker Weather
+
+Developed by John Walker.
+
+Android app (Kotlin/Jetpack Compose, Android 12+) showing current-location weather directly from the **Pirate Weather API** — no Home Assistant required. Inspired by [Overcast](https://github.com/sameerasw/Overcast), including its animated weather effects (rain streaks, drifting snow, sun glow, stars) behind the current-conditions card.
+
+## Setup
+
+1. Get a free API key at [pirateweather.net](https://pirateweather.net).
+2. Open the gear (⚙) in the app and enter:
+   - your **Pirate Weather API key** (stored only on-device, encrypted),
+   - **latitude/longitude** — or tap *📍 Use my location* (device location permission; falls back to manual entry),
+   - **units** (si / us / ca / uk2),
+   - **auto-refresh interval** (off / 15 / 30 / 60 minutes, background worker),
+   - optionally **alert notifications** (+ speak-aloud and Respect-Do-Not-Disturb voice toggles).
+3. Tap **⟳ Update** (or pull to refresh).
+
+## Features
+
+- **Current conditions card** with animated backdrop by condition (rain/drizzle/thunderstorm streaks, snow/sleet drift, clear-day sun glow, clear-night stars), temperature, feels-like, and detail rows (humidity, wind + compass direction, gusts, dew point, pressure, UV, visibility, cloud cover, precip chance, sunrise/sunset).
+- **Alerts** — active Pirate Weather alerts as cards (title, severity, valid window, description, areas); optional background notifications when the alert set changes, optionally spoken aloud (system text-to-speech), suppressible while Do Not Disturb is on.
+- **Side-scrolling hourly strip** (next 48 hours: time, icon, temperature, precip chance) and **daily strip** (next 10 days: weekday/date, icon, high/low, precip chance, wind).
+- **Auto-refresh on a schedule** via WorkManager; the worker also refreshes the on-device cache so the app opens with recent data, and alerts you to changes. Manual ⟳ Update / pull-to-refresh any time; also refreshes on resume if no data yet.
+- **Offline-friendly:** last successful response is cached locally; failures keep showing the last good data with an error banner. Dark/light theme follows your system by default (toggle in Settings).
+
+## Build and install
+
+Use JDK 21 and the Android SDK, then run:
+
+```bash
+./gradlew assembleRelease
+```
+
+The signed release APK is `app/build/outputs/apk/release/app-release.apk`. This checkout contains a local release signing key at `signing/walker-weather-release.jks` and its ignored password file at `keystore.properties`. Back up both securely and keep them private; the same key is required to sign future updates. They are excluded from Git.
+
+## Notes
+
+- Data: [Pirate Weather API](https://pirateweather.net) (Dark Sky–compatible forecast API). Please attribute Pirate Weather when sharing data from the app.
+- The API key never leaves the device except to call `api.pirateweather.net`.
