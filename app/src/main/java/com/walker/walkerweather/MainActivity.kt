@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.glance.appwidget.updateAll
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -184,6 +185,7 @@ fun App(
     var notifOn by remember { mutableStateOf(false) }
     var speakOn by remember { mutableStateOf(false) }
     var honorDndOn by remember { mutableStateOf(false) }
+    var widgetBgInput by remember { mutableStateOf("theme") }
     var followOn by remember { mutableStateOf(false) }
     var dayPreviewOn by remember { mutableStateOf(false) }
     var followLocationPending by remember { mutableStateOf(false) }
@@ -247,6 +249,8 @@ fun App(
         notifOn = AutoRefresh.notificationsEnabled(appContext)
         speakOn = AutoRefresh.speakEnabled(appContext)
         honorDndOn = Speaker.honorDndEnabled(appContext)
+        widgetBgInput = appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
+            .getString("widget_background", "theme") ?: "theme"
         followOn = AutoRefresh.followLocation(appContext)
         dayPreviewOn = AutoRefresh.dayPreviewEnabled(appContext)
         settingsError = ""
@@ -893,6 +897,15 @@ fun App(
                         Text("Dark theme", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         Switch(checked = darkTheme, onCheckedChange = { onDarkThemeChange(it) })
                     }
+                    Text("Widget background", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "theme" to "Theme", "sky" to "Sky", "dark" to "Dark",
+                            "light" to "Light", "translucent" to "Translucent", "transparent" to "Transparent"
+                        ).forEach { (value, label) ->
+                            FilterChip(selected = widgetBgInput == value, onClick = { widgetBgInput = value }, label = { Text(label) })
+                        }
+                    }
                     if (settingsError.isNotBlank()) {
                         Text(settingsError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
@@ -916,6 +929,9 @@ fun App(
                             AutoRefresh.setHonorDndEnabled(appContext, honorDndOn)
                             AutoRefresh.setFollowLocation(appContext, followOn)
                             AutoRefresh.setDayPreviewEnabled(appContext, dayPreviewOn)
+                            appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
+                                .putString("widget_background", widgetBgInput).apply()
+                            scope.launch { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(appContext) }
                             settingsOpen = false
                             scope.launch { repository.refresh() }
                         }
