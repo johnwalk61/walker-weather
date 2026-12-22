@@ -748,7 +748,8 @@ fun App(
                     }
 
                     Text(
-                        "Data: Pirate Weather API" + (state.fetchedAt?.let { " · updated ${formatClock(it)}" } ?: ""),
+                        (if (repository.effectiveProvider() == "openmeteo") "Data: Open-Meteo" else "Data: Pirate Weather API") +
+                            (state.fetchedAt?.let { " · updated ${formatClock(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
@@ -973,7 +974,7 @@ fun App(
                         Column(Modifier.weight(1f)) {
                             Text("Alert notifications", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "New Pirate Weather alerts (needs an auto-refresh interval above)",
+                                if (providerInput == "openmeteo") "Alerts are not available from Open-Meteo" else "New Pirate Weather alerts (needs an auto-refresh interval above)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
