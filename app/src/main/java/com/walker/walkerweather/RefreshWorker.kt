@@ -106,7 +106,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             val raw = WeatherApi.fetchRaw(apiKey, lat, lon, units)
             val data = WeatherApi.parse(raw)
             WeatherApi.saveCache(ctx, raw)
-            try { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(ctx) } catch (e: Exception) { }
+            com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(ctx)
 
             val prefs = ctx.getSharedPreferences(AutoRefresh.PREFS, Context.MODE_PRIVATE)
             val fingerprint = WeatherApi.alertFingerprint(data)

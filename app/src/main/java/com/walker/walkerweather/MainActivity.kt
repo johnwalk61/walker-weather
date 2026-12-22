@@ -970,7 +970,7 @@ fun App(
                                 .putString("weather_icon_style", iconStyleInput)
                                 .putString("widget_background", widgetBgInput)
                                 .putString("widget_forecast_strip", widgetStripInput).apply()
-                            scope.launch { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(appContext) }
+                            com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(appContext)
                             settingsOpen = false
                             scope.launch { repository.refresh() }
                         }

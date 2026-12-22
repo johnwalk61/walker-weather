@@ -32,7 +32,16 @@ data class HourEntry(
     val temperature: Double?,
     val precipProbability: Double?,
     val windSpeed: Double?,
-    val summary: String
+    val summary: String,
+    val apparentTemperature: Double? = null,
+    val dewPoint: Double? = null,
+    val humidity: Double? = null,
+    val uvIndex: Double? = null,
+    val precipIntensity: Double? = null,
+    val precipAccumulation: Double? = null,
+    val windGust: Double? = null,
+    val cloudCover: Double? = null,
+    val pressure: Double? = null
 )
 
 data class DayEntry(
@@ -43,7 +52,25 @@ data class DayEntry(
     val precipProbability: Double?,
     val windSpeed: Double?,
     val sunriseEpoch: Long,
-    val sunsetEpoch: Long
+    val sunsetEpoch: Long,
+    val apparentHigh: Double? = null,
+    val apparentLow: Double? = null,
+    val precipAccumulation: Double? = null,
+    val windGust: Double? = null,
+    val uvIndex: Double? = null,
+    val humidity: Double? = null
+)
+
+data class MarineData(
+    val heightM: Double?,
+    val periodS: Double?,
+    val directionDeg: Double?,
+    val hourly: List<Pair<Long, Double>>
+)
+
+data class StormRiskData(
+    val cape: Double?,
+    val lightning: Double?
 )
 
 data class WeatherData(
@@ -64,6 +91,8 @@ data class AirQuality(
 data class WeatherUiState(
     val data: WeatherData? = null,
     val aqi: AirQuality? = null,
+    val marine: MarineData? = null,
+    val storm: StormRiskData? = null,
     val loading: Boolean = false,
     val error: String? = null,
     val fetchedAt: Long? = null,
@@ -76,9 +105,21 @@ object WeatherApi {
     const val CACHE_KEY = "snapshot"
     const val CACHE_AT = "fetched_at"
 
-    fun fetchRaw(apiKey: String, latitude: String, longitude: String, units: String): String {
-        val url = "https://api.pirateweather.net/forecast/$apiKey/$latitude,$longitude" +
-            "?units=$units&extend=hourly&version=2&lang=en"
+    fun fetchRaw(apiKey: String, latitude: String, longitude: String, units: String, provider: String = "pirate"): String {
+        val url = if (provider == "openmeteo") {
+            val tempUnit = if (units == "us") "fahrenheit" else "celsius"
+            val windUnit = when (units) { "us", "uk2" -> "mph"; "ca" -> "kmh"; else -> "ms" }
+            val precipUnit = if (units == "us") "inch" else "mm"
+            "https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude" +
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv" +
+                "&hourly=temperature_2m,apparent_temperature,dew_point_2m,relative_humidity_2m,precipitation,precipitation_probability,weather_code,cloud_cover,pressure_msl,uv,is_day,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility" +
+                "&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,precipitation_probability_max,precipitation_sum,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max" +
+                "&temperature_unit=$tempUnit&wind_speed_unit=$windUnit&precipitation_unit=$precipUnit" +
+                "&timezone=auto&forecast_days=10"
+        } else {
+            "https://api.pirateweather.net/forecast/$apiKey/$latitude,$longitude" +
+                "?units=$units&extend=hourly&version=2&lang=en"
+        }
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
@@ -96,6 +137,7 @@ object WeatherApi {
 
     fun parse(raw: String): WeatherData {
         val root = JSONObject(raw)
+        if (!root.has("currently") && root.has("current")) return parseOpenMeteo(root)
         val currentlyObj = root.optJSONObject("currently") ?: JSONObject()
         val currently = LinkedHashMap<String, String>()
         val keys = currentlyObj.keys()
@@ -119,7 +161,16 @@ object WeatherApi {
                     temperature = item.optD("temperature"),
                     precipProbability = item.optD("precipProbability"),
                     windSpeed = item.optD("windSpeed"),
-                    summary = item.optString("summary")
+                    summary = item.optString("summary"),
+                    apparentTemperature = item.optD("apparentTemperature"),
+                    dewPoint = item.optD("dewPoint"),
+                    humidity = item.optD("humidity"),
+                    uvIndex = item.optD("uvIndex"),
+                    precipIntensity = item.optD("precipIntensity"),
+                    precipAccumulation = item.optD("precipAccumulation"),
+                    windGust = item.optD("windGust"),
+                    cloudCover = item.optD("cloudCover"),
+                    pressure = item.optD("pressure")
                 )
             }
         }
@@ -136,7 +187,13 @@ object WeatherApi {
                     precipProbability = item.optD("precipProbability"),
                     windSpeed = item.optD("windSpeed"),
                     sunriseEpoch = item.optLong("sunriseTime"),
-                    sunsetEpoch = item.optLong("sunsetTime")
+                    sunsetEpoch = item.optLong("sunsetTime"),
+                    apparentHigh = item.optD("apparentTemperatureHigh"),
+                    apparentLow = item.optD("apparentTemperatureLow"),
+                    precipAccumulation = item.optD("precipAccumulation"),
+                    windGust = item.optD("windGust"),
+                    uvIndex = item.optD("uvIndex"),
+                    humidity = item.optD("humidity")
                 )
             }
         }
@@ -295,7 +352,7 @@ class WeatherRepository(context: Context) {
             val raw = withContext(Dispatchers.IO) { WeatherApi.fetchRaw(key, lat, lon, units()) }
             val data = withContext(Dispatchers.IO) { WeatherApi.parse(raw) }
             WeatherApi.saveCache(appContext, raw)
-            try { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(appContext) } catch (e: Exception) { }
+            com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(appContext)
             val aqi = withContext(Dispatchers.IO) {
                 val la = lat.toDoubleOrNull()
                 val lo = lon.toDoubleOrNull()

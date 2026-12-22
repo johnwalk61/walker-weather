@@ -117,13 +117,15 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                             Configuration.UI_MODE_NIGHT_YES
                         val tempBitmap = remember(temp, widgetSize) {
                             val density = context.resources.displayMetrics.density
-                            renderTallTemperature(
-                                context = context,
-                                temperature = "${temp.roundToInt()}°",
-                                maxWidthPx = (widgetSize.width.value * density * 0.9f).toInt(),
-                                maxHeightPx = (tempHeight.value * density).toInt(),
-                                color = if (useLightText || isNight) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
-                            )
+                            runCatching {
+                                renderTallTemperature(
+                                    context = context,
+                                    temperature = "${temp.roundToInt()}°",
+                                    maxWidthPx = (widgetSize.width.value * density * 0.9f).toInt(),
+                                    maxHeightPx = (tempHeight.value * density).toInt(),
+                                    color = if (useLightText || isNight) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
+                                )
+                            }.getOrNull()
                         }
                         Row(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                             when (iconStyle) {
@@ -141,17 +143,29 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                 "drawn" -> {
                                     val glyphBitmap = remember(icon, tempHeight, useLightText) {
                                         val density = context.resources.displayMetrics.density
-                                        renderWeatherGlyphBitmap(
-                                            icon = icon,
-                                            sizePx = (tempHeight.value * density * 0.8f).toInt().coerceAtLeast(1),
-                                            lightText = useLightText
+                                        runCatching {
+                                            renderWeatherGlyphBitmap(
+                                                icon = icon,
+                                                sizePx = (tempHeight.value * density * 0.8f).toInt().coerceAtLeast(1),
+                                                lightText = useLightText
+                                            )
+                                        }.getOrNull()
+                                    }
+                                    if (glyphBitmap != null) {
+                                        Image(
+                                            provider = ImageProvider(glyphBitmap),
+                                            contentDescription = null,
+                                            modifier = GlanceModifier.height(tempHeight * 0.8f)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = emoji,
+                                            style = TextStyle(
+                                                color = contentColor,
+                                                fontSize = (tempHeight.value * 0.38f).sp,
+                                            ),
                                         )
                                     }
-                                    Image(
-                                        provider = ImageProvider(glyphBitmap),
-                                        contentDescription = null,
-                                        modifier = GlanceModifier.height(tempHeight * 0.8f)
-                                    )
                                     Spacer(modifier = GlanceModifier.width(6.dp))
                                 }
                                 else -> {
@@ -165,11 +179,22 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     Spacer(modifier = GlanceModifier.width(6.dp))
                                 }
                             }
-                            Image(
-                                provider = ImageProvider(tempBitmap),
-                                contentDescription = null,
-                                modifier = GlanceModifier.fillMaxHeight()
-                            )
+                            if (tempBitmap != null) {
+                                Image(
+                                    provider = ImageProvider(tempBitmap),
+                                    contentDescription = null,
+                                    modifier = GlanceModifier.fillMaxHeight()
+                                )
+                            } else {
+                                Text(
+                                    text = "${temp.roundToInt()}°",
+                                    style = TextStyle(
+                                        color = contentColor,
+                                        fontSize = (tempHeight.value * 0.5f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                )
+                            }
                         }
                         Text(
                             text = "$label · H ${today?.tempHigh?.roundToInt() ?: "—"}° L ${today?.tempLow?.roundToInt() ?: "—"}°",
