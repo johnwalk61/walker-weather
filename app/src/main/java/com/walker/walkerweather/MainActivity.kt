@@ -40,7 +40,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -185,7 +189,15 @@ fun App(
     var notifOn by remember { mutableStateOf(false) }
     var speakOn by remember { mutableStateOf(false) }
     var honorDndOn by remember { mutableStateOf(false) }
+    var iconStyle by remember {
+        mutableStateOf(
+            appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
+                .getString("weather_icon_style", "emoji") ?: "emoji"
+        )
+    }
+    var iconStyleInput by remember { mutableStateOf("emoji") }
     var widgetBgInput by remember { mutableStateOf("theme") }
+    var widgetStripInput by remember { mutableStateOf("hours") }
     var followOn by remember { mutableStateOf(false) }
     var dayPreviewOn by remember { mutableStateOf(false) }
     var followLocationPending by remember { mutableStateOf(false) }
@@ -251,6 +263,9 @@ fun App(
         honorDndOn = Speaker.honorDndEnabled(appContext)
         widgetBgInput = appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
             .getString("widget_background", "theme") ?: "theme"
+        iconStyleInput = iconStyle
+        widgetStripInput = appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
+            .getString("widget_forecast_strip", "hours") ?: "hours"
         followOn = AutoRefresh.followLocation(appContext)
         dayPreviewOn = AutoRefresh.dayPreviewEnabled(appContext)
         settingsError = ""
@@ -501,7 +516,7 @@ fun App(
                                 Modifier.fillMaxWidth().padding(vertical = (8f - 6f * collapseProgress).dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(emoji, fontSize = heroEmojiSize.sp)
+                                WeatherGlyph(icon = data.currently["icon"] ?: "", style = iconStyle, size = heroEmojiSize.dp)
                                 Row(verticalAlignment = Alignment.Top) {
                                     Text(
                                         formatNum(data.currently["temperature"]),
@@ -643,7 +658,6 @@ fun App(
                     Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(data.hourly) { hour ->
-                            val (emoji, _) = conditionDisplay(hour.icon)
                             Card(Modifier.width(88.dp)) {
                                 Column(
                                     Modifier.padding(10.dp).fillMaxWidth(),
@@ -651,7 +665,7 @@ fun App(
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(epochTime(hour.epoch, "h a"), style = MaterialTheme.typography.labelLarge)
-                                    Text(emoji, style = MaterialTheme.typography.headlineSmall)
+                                    WeatherGlyph(icon = hour.icon, style = iconStyle, size = 28.dp)
                                     Text(
                                         hour.temperature?.let { "${it.roundToInt()}°" } ?: "—",
                                         style = MaterialTheme.typography.titleMedium,
@@ -671,7 +685,6 @@ fun App(
                     Text("Next days", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(data.daily) { day ->
-                            val (emoji, _) = conditionDisplay(day.icon)
                             Card(Modifier.width(128.dp)) {
                                 Column(
                                     Modifier.padding(12.dp).fillMaxWidth(),
@@ -680,7 +693,7 @@ fun App(
                                 ) {
                                     Text(epochTime(day.epoch, "EEE"), style = MaterialTheme.typography.titleSmall, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                                     Text(epochTime(day.epoch, "MMM d"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(emoji, style = MaterialTheme.typography.headlineSmall)
+                                    WeatherGlyph(icon = day.icon, style = iconStyle, size = 28.dp)
                                     Text(
                                         "${day.tempHigh?.roundToInt() ?: "—"}° / ${day.tempLow?.roundToInt() ?: "—"}°",
                                         style = MaterialTheme.typography.titleMedium,
@@ -897,6 +910,18 @@ fun App(
                         Text("Dark theme", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         Switch(checked = darkTheme, onCheckedChange = { onDarkThemeChange(it) })
                     }
+                    Text("Weather icons", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("emoji" to "😀 Emoji", "drawn" to "✏️ Drawn", "symbols" to "☀ Symbols", "none" to "None").forEach { (value, label) ->
+                            FilterChip(selected = iconStyleInput == value, onClick = { iconStyleInput = value }, label = { Text(label) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf("clear-day", "cloudy", "rain", "snow").forEach { sample ->
+                            WeatherGlyph(icon = sample, style = iconStyleInput, size = 28.dp)
+                        }
+                        Text("Samples", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     Text("Widget background", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
@@ -906,6 +931,17 @@ fun App(
                             FilterChip(selected = widgetBgInput == value, onClick = { widgetBgInput = value }, label = { Text(label) })
                         }
                     }
+                    Text("Widget forecast strip", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("off" to "Off", "hours" to "Next hours", "days" to "Next days").forEach { (value, label) ->
+                            FilterChip(selected = widgetStripInput == value, onClick = { widgetStripInput = value }, label = { Text(label) })
+                        }
+                    }
+                    Text(
+                        "Shown below the temperature when the widget is tall enough.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (settingsError.isNotBlank()) {
                         Text(settingsError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
@@ -929,8 +965,11 @@ fun App(
                             AutoRefresh.setHonorDndEnabled(appContext, honorDndOn)
                             AutoRefresh.setFollowLocation(appContext, followOn)
                             AutoRefresh.setDayPreviewEnabled(appContext, dayPreviewOn)
+                            iconStyle = iconStyleInput
                             appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
-                                .putString("widget_background", widgetBgInput).apply()
+                                .putString("weather_icon_style", iconStyleInput)
+                                .putString("widget_background", widgetBgInput)
+                                .putString("widget_forecast_strip", widgetStripInput).apply()
                             scope.launch { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(appContext) }
                             settingsOpen = false
                             scope.launch { repository.refresh() }
@@ -1281,6 +1320,141 @@ private fun TemperatureChartCard(hourly: List<HourEntry>) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+@Composable
+private fun WeatherGlyph(icon: String, style: String, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
+    when (style) {
+        "none" -> Spacer(modifier.size(size))
+        "symbols" -> Box(modifier.size(size), contentAlignment = Alignment.Center) {
+            Text(symbolFor(icon), fontSize = (size.value * 0.8f).sp, color = MaterialTheme.colorScheme.onSurface)
+        }
+        "drawn" -> Canvas(modifier.size(size)) { drawWeatherGlyph(icon) }
+        else -> Box(modifier.size(size), contentAlignment = Alignment.Center) {
+            Text(conditionDisplay(icon).first, fontSize = (size.value * 0.85f).sp)
+        }
+    }
+}
+
+private fun symbolFor(icon: String): String = when (icon) {
+    "clear-day" -> "☀"
+    "clear-night" -> "☾"
+    "partly-cloudy-day", "partly-cloudy-night" -> "⛅"
+    "cloudy", "overcast" -> "☁"
+    "rain", "drizzle" -> "☂"
+    "snow", "sleet" -> "❄"
+    "fog" -> "≋"
+    "wind" -> "≋"
+    "hail" -> "❄"
+    "thunderstorm" -> "⚡"
+    else -> "◎"
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWeatherGlyph(icon: String) {
+    val s = size.minDimension
+    val sunColor = Color(0xFFFFC94D)
+    val cloudColor = Color.White
+    val rainColor = Color(0xFF7FB2E5)
+
+    fun drawSun(cx: Float, cy: Float, r: Float) {
+        drawCircle(sunColor, radius = r, center = Offset(cx, cy))
+        for (i in 0 until 8) {
+            val a = i * Math.PI / 4
+            val x1 = cx + (r * 1.3f) * kotlin.math.cos(a).toFloat()
+            val y1 = cy + (r * 1.3f) * kotlin.math.sin(a).toFloat()
+            val x2 = cx + (r * 1.65f) * kotlin.math.cos(a).toFloat()
+            val y2 = cy + (r * 1.65f) * kotlin.math.sin(a).toFloat()
+            drawLine(sunColor, Offset(x1, y1), Offset(x2, y2), strokeWidth = s * 0.045f, cap = StrokeCap.Round)
+        }
+    }
+
+    fun drawCloud(cx: Float, cy: Float, scale: Float) {
+        drawCircle(cloudColor, radius = s * 0.16f * scale, center = Offset(cx - s * 0.14f * scale, cy))
+        drawCircle(cloudColor, radius = s * 0.21f * scale, center = Offset(cx, cy - s * 0.05f * scale))
+        drawCircle(cloudColor, radius = s * 0.13f * scale, center = Offset(cx + s * 0.15f * scale, cy))
+        drawRoundRect(
+            cloudColor,
+            topLeft = Offset(cx - s * 0.26f * scale, cy - s * 0.02f * scale),
+            size = Size(s * 0.52f * scale, s * 0.16f * scale),
+            cornerRadius = CornerRadius(s * 0.08f * scale)
+        )
+    }
+
+    fun drawMoon(cx: Float, cy: Float, r: Float) {
+        val moon = Path().apply {
+            arcTo(Rect(Offset(cx - r, cy - r), Size(r * 2, r * 2)), -90f, -180f, false)
+            arcTo(Rect(Offset(cx - r * 0.35f, cy - r), Size(r * 2, r * 2)), 90f, -180f, false)
+            close()
+        }
+        drawPath(moon, Color(0xFFFFE9A8))
+    }
+
+    fun drawRainLines(cy: Float) {
+        for (i in -1..1) {
+            val x = s * 0.5f + i * s * 0.16f
+            drawLine(rainColor, Offset(x, cy), Offset(x - s * 0.04f, cy + s * 0.16f), strokeWidth = s * 0.035f, cap = StrokeCap.Round)
+        }
+    }
+
+    fun drawSnowDots(cy: Float) {
+        for (i in -1..1) {
+            drawCircle(Color.White, radius = s * 0.035f, center = Offset(s * 0.5f + i * s * 0.16f, cy))
+            drawCircle(Color.White, radius = s * 0.028f, center = Offset(s * 0.5f + i * s * 0.16f + s * 0.05f, cy + s * 0.12f))
+        }
+    }
+
+    when (icon) {
+        "clear-day" -> drawSun(s * 0.5f, s * 0.5f, s * 0.22f)
+        "clear-night" -> drawMoon(s * 0.5f, s * 0.5f, s * 0.24f)
+        "partly-cloudy-day" -> {
+            drawSun(s * 0.38f, s * 0.38f, s * 0.16f)
+            drawCloud(s * 0.58f, s * 0.62f, 0.8f)
+        }
+        "partly-cloudy-night" -> {
+            drawMoon(s * 0.38f, s * 0.38f, s * 0.17f)
+            drawCloud(s * 0.58f, s * 0.62f, 0.8f)
+        }
+        "rain", "drizzle" -> {
+            drawCloud(s * 0.5f, s * 0.42f, 1f)
+            drawRainLines(s * 0.62f)
+        }
+        "snow", "sleet" -> {
+            drawCloud(s * 0.5f, s * 0.42f, 1f)
+            drawSnowDots(s * 0.68f)
+        }
+        "thunderstorm" -> {
+            drawCloud(s * 0.5f, s * 0.4f, 1f)
+            val bolt = Path().apply {
+                moveTo(s * 0.55f, s * 0.55f)
+                lineTo(s * 0.44f, s * 0.74f)
+                lineTo(s * 0.52f, s * 0.74f)
+                lineTo(s * 0.4f, s * 0.92f)
+                lineTo(s * 0.62f, s * 0.68f)
+                lineTo(s * 0.53f, s * 0.68f)
+                close()
+            }
+            drawPath(bolt, Color(0xFFFFC94D))
+        }
+        "hail" -> {
+            drawCloud(s * 0.5f, s * 0.42f, 1f)
+            drawSnowDots(s * 0.68f)
+        }
+        "fog" -> {
+            drawCloud(s * 0.5f, s * 0.38f, 0.9f)
+            for (i in 0..2) {
+                val y = s * (0.62f + i * 0.11f)
+                drawLine(Color.White.copy(alpha = 0.8f), Offset(s * 0.28f, y), Offset(s * 0.72f, y), strokeWidth = s * 0.04f, cap = StrokeCap.Round)
+            }
+        }
+        "wind" -> {
+            for (i in 0..2) {
+                val y = s * (0.35f + i * 0.18f)
+                drawLine(Color.White.copy(alpha = 0.85f), Offset(s * 0.2f, y), Offset(s * 0.72f, y), strokeWidth = s * 0.045f, cap = StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.85f), Offset(s * 0.72f, y), Offset(s * 0.62f, y - s * 0.08f), strokeWidth = s * 0.045f, cap = StrokeCap.Round)
+            }
+        }
+        else -> drawCloud(s * 0.5f, s * 0.52f, 1.15f)
     }
 }
 

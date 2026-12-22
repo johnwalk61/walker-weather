@@ -19,8 +19,8 @@ android {
         applicationId = "com.walker.walkerweather"
         minSdk = 31
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.10"
+        versionCode = 14
+        versionName = "1.13"
     }
 
     signingConfigs {

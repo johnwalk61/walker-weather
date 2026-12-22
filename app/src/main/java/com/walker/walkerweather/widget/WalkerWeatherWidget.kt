@@ -29,6 +29,7 @@ import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
+import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.width
@@ -56,6 +57,10 @@ class WalkerWeatherWidget : GlanceAppWidget() {
         val nextPrecip = data?.hourly?.firstOrNull()?.precipProbability
         val bgMode = context.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
             .getString("widget_background", "theme") ?: "theme"
+        val stripMode = context.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
+            .getString("widget_forecast_strip", "hours") ?: "hours"
+        val iconStyle = context.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
+            .getString("weather_icon_style", "emoji") ?: "emoji"
         val useLightText = bgMode in setOf("transparent", "translucent", "dark", "sky")
 
         provideContent {
@@ -96,6 +101,9 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                     } else {
                         // Scale the tall temperature to the actual widget height.
                         val widgetSize = LocalSize.current
+                        // Strip only when there is genuinely room: temp stays 60% of height,
+                        // leaving ~40% for labels + strip (needs a tall widget).
+                        val showStrip = stripMode != "off" && widgetSize.height >= 310.dp
                         val tempHeight = (widgetSize.height * 0.60f).coerceAtLeast(36.dp)
                         val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                             Configuration.UI_MODE_NIGHT_YES
@@ -110,14 +118,45 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = emoji,
-                                style = TextStyle(
-                                    color = contentColor,
-                                    fontSize = (tempHeight.value * 0.38f).sp,
-                                ),
-                            )
-                            Spacer(modifier = GlanceModifier.width(6.dp))
+                            when (iconStyle) {
+                                "none" -> {}
+                                "symbols" -> {
+                                    Text(
+                                        text = symbolFor(icon),
+                                        style = TextStyle(
+                                            color = contentColor,
+                                            fontSize = (tempHeight.value * 0.38f).sp,
+                                        ),
+                                    )
+                                    Spacer(modifier = GlanceModifier.width(6.dp))
+                                }
+                                "drawn" -> {
+                                    val glyphBitmap = remember(icon, tempHeight, useLightText) {
+                                        val density = context.resources.displayMetrics.density
+                                        renderWeatherGlyphBitmap(
+                                            icon = icon,
+                                            sizePx = (tempHeight.value * density * 0.8f).toInt().coerceAtLeast(1),
+                                            lightText = useLightText
+                                        )
+                                    }
+                                    Image(
+                                        provider = ImageProvider(glyphBitmap),
+                                        contentDescription = null,
+                                        modifier = GlanceModifier.height(tempHeight * 0.8f)
+                                    )
+                                    Spacer(modifier = GlanceModifier.width(6.dp))
+                                }
+                                else -> {
+                                    Text(
+                                        text = emoji,
+                                        style = TextStyle(
+                                            color = contentColor,
+                                            fontSize = (tempHeight.value * 0.38f).sp,
+                                        ),
+                                    )
+                                    Spacer(modifier = GlanceModifier.width(6.dp))
+                                }
+                            }
                             Image(
                                 provider = ImageProvider(tempBitmap),
                                 contentDescription = null,
@@ -140,6 +179,52 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     fontSize = 12.sp,
                                 ),
                             )
+                        }
+                        if (showStrip) {
+                            Spacer(modifier = GlanceModifier.height(6.dp))
+                            Box(GlanceModifier.fillMaxWidth().height(1.dp).background(subColor)) {}
+                            Spacer(modifier = GlanceModifier.height(6.dp))
+                            if (stripMode == "hours") {
+                                Row(GlanceModifier.fillMaxWidth()) {
+                                    data.hourly.drop(1).take(4).forEach { hour ->
+                                        val (hEmoji, _) = conditionDisplay(hour.icon)
+                                        Column(
+                                            modifier = GlanceModifier.defaultWeight(),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(hEmoji, style = TextStyle(color = contentColor, fontSize = 16.sp))
+                                            Text(
+                                                "${hour.temperature?.roundToInt() ?: "—"}°",
+                                                style = TextStyle(color = contentColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                epochTimeLabel(hour.epoch, "h a"),
+                                                style = TextStyle(color = subColor, fontSize = 11.sp)
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(GlanceModifier.fillMaxWidth()) {
+                                    data.daily.drop(1).take(3).forEach { day ->
+                                        val (dEmoji, _) = conditionDisplay(day.icon)
+                                        Column(
+                                            modifier = GlanceModifier.defaultWeight(),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                epochTimeLabel(day.epoch, "EEE"),
+                                                style = TextStyle(color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(dEmoji, style = TextStyle(color = contentColor, fontSize = 16.sp))
+                                            Text(
+                                                "${day.tempHigh?.roundToInt() ?: "—"}°/${day.tempLow?.roundToInt() ?: "—"}°",
+                                                style = TextStyle(color = subColor, fontSize = 12.sp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -241,6 +326,139 @@ private fun skyGradientBitmap(): Bitmap {
         )
     }
     canvas.drawRect(0f, 0f, 16f, 128f, paint)
+    return bmp
+}
+
+private fun epochTimeLabel(epochSeconds: Long, pattern: String): String =
+    java.time.Instant.ofEpochSecond(epochSeconds).atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.ROOT))
+
+private fun symbolFor(icon: String): String = when (icon) {
+    "clear-day" -> "☀"
+    "clear-night" -> "☾"
+    "partly-cloudy-day", "partly-cloudy-night" -> "⛅"
+    "cloudy", "overcast" -> "☁"
+    "rain", "drizzle" -> "☂"
+    "snow", "sleet" -> "❄"
+    "fog" -> "≋"
+    "wind" -> "≋"
+    "hail" -> "❄"
+    "thunderstorm" -> "⚡"
+    else -> "◎"
+}
+
+/** Draws the selected "drawn" glyph style to a bitmap for Glance (widgets can't use Compose Canvas). */
+private fun renderWeatherGlyphBitmap(icon: String, sizePx: Int, lightText: Boolean): Bitmap {
+    val size = sizePx.coerceAtLeast(1).toFloat()
+    val bmp = Bitmap.createBitmap(sizePx.coerceAtLeast(1), sizePx.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val sunColor = 0xFFFFC94D.toInt()
+    val cloudColor = if (lightText) 0xFFFFFFFF.toInt() else 0xFF5B7A99.toInt()
+    val rainColor = 0xFF7FB2E5.toInt()
+    fun fillPaint(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        style = Paint.Style.FILL
+    }
+    fun strokePaint(color: Int, width: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color
+        style = Paint.Style.STROKE
+        strokeWidth = width
+        strokeCap = Paint.Cap.ROUND
+    }
+    fun sun(cx: Float, cy: Float, r: Float) {
+        canvas.drawCircle(cx, cy, r, fillPaint(sunColor))
+        for (i in 0 until 8) {
+            val a = i * Math.PI / 4
+            val x1 = cx + (r * 1.3f) * kotlin.math.cos(a).toFloat()
+            val y1 = cy + (r * 1.3f) * kotlin.math.sin(a).toFloat()
+            val x2 = cx + (r * 1.65f) * kotlin.math.cos(a).toFloat()
+            val y2 = cy + (r * 1.65f) * kotlin.math.sin(a).toFloat()
+            canvas.drawLine(x1, y1, x2, y2, strokePaint(sunColor, size * 0.045f))
+        }
+    }
+    fun cloud(cx: Float, cy: Float, scale: Float) {
+        val p = fillPaint(cloudColor)
+        canvas.drawCircle(cx - size * 0.14f * scale, cy, size * 0.16f * scale, p)
+        canvas.drawCircle(cx, cy - size * 0.05f * scale, size * 0.21f * scale, p)
+        canvas.drawCircle(cx + size * 0.15f * scale, cy, size * 0.13f * scale, p)
+        canvas.drawRoundRect(
+            android.graphics.RectF(cx - size * 0.26f * scale, cy - size * 0.02f * scale, cx + size * 0.26f * scale, cy + size * 0.14f * scale),
+            size * 0.08f * scale,
+            size * 0.08f * scale,
+            p
+        )
+    }
+    fun moon(cx: Float, cy: Float, r: Float) {
+        val path = android.graphics.Path()
+        path.addArc(android.graphics.RectF(cx - r, cy - r, cx + r, cy + r), -90f, -180f)
+        path.addArc(android.graphics.RectF(cx - r * 0.35f, cy - r, cx - r * 0.35f + 2 * r, cy + r), 90f, -180f)
+        path.close()
+        canvas.drawPath(path, fillPaint(0xFFFFE9A8.toInt()))
+    }
+    fun rainLines(cy: Float) {
+        val p = strokePaint(rainColor, size * 0.035f)
+        for (i in -1..1) {
+            val x = size * 0.5f + i * size * 0.16f
+            canvas.drawLine(x, cy, x - size * 0.04f, cy + size * 0.16f, p)
+        }
+    }
+    fun snowDots(cy: Float) {
+        val p = fillPaint(cloudColor)
+        for (i in -1..1) {
+            canvas.drawCircle(size * 0.5f + i * size * 0.16f, cy, size * 0.035f, p)
+            canvas.drawCircle(size * 0.5f + i * size * 0.16f + size * 0.05f, cy + size * 0.12f, size * 0.028f, p)
+        }
+    }
+    when (icon) {
+        "clear-day" -> sun(size * 0.5f, size * 0.5f, size * 0.22f)
+        "clear-night" -> moon(size * 0.5f, size * 0.5f, size * 0.24f)
+        "partly-cloudy-day" -> {
+            sun(size * 0.38f, size * 0.38f, size * 0.16f)
+            cloud(size * 0.58f, size * 0.62f, 0.8f)
+        }
+        "partly-cloudy-night" -> {
+            moon(size * 0.38f, size * 0.38f, size * 0.17f)
+            cloud(size * 0.58f, size * 0.62f, 0.8f)
+        }
+        "rain", "drizzle" -> {
+            cloud(size * 0.5f, size * 0.42f, 1f)
+            rainLines(size * 0.62f)
+        }
+        "snow", "sleet", "hail" -> {
+            cloud(size * 0.5f, size * 0.42f, 1f)
+            snowDots(size * 0.68f)
+        }
+        "thunderstorm" -> {
+            cloud(size * 0.5f, size * 0.4f, 1f)
+            val bolt = android.graphics.Path().apply {
+                moveTo(size * 0.55f, size * 0.55f)
+                lineTo(size * 0.44f, size * 0.74f)
+                lineTo(size * 0.52f, size * 0.74f)
+                lineTo(size * 0.4f, size * 0.92f)
+                lineTo(size * 0.62f, size * 0.68f)
+                lineTo(size * 0.53f, size * 0.68f)
+                close()
+            }
+            canvas.drawPath(bolt, fillPaint(sunColor))
+        }
+        "fog" -> {
+            cloud(size * 0.5f, size * 0.38f, 0.9f)
+            val p = strokePaint(cloudColor, size * 0.04f).apply { alpha = 200 }
+            for (i in 0..2) {
+                val y = size * (0.62f + i * 0.11f)
+                canvas.drawLine(size * 0.28f, y, size * 0.72f, y, p)
+            }
+        }
+        "wind" -> {
+            val p = strokePaint(cloudColor, size * 0.045f).apply { alpha = 220 }
+            for (i in 0..2) {
+                val y = size * (0.35f + i * 0.18f)
+                canvas.drawLine(size * 0.2f, y, size * 0.72f, y, p)
+                canvas.drawLine(size * 0.72f, y, size * 0.62f, y - size * 0.08f, p)
+            }
+        }
+        else -> cloud(size * 0.5f, size * 0.52f, 1.15f)
+    }
     return bmp
 }
 
