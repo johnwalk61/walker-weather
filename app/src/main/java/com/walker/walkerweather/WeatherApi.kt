@@ -1,6 +1,7 @@
 package com.walker.walkerweather
 
 import android.content.Context
+import androidx.glance.appwidget.updateAll
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
 import kotlinx.coroutines.Dispatchers
@@ -223,6 +224,7 @@ class WeatherRepository(context: Context) {
             val raw = withContext(Dispatchers.IO) { WeatherApi.fetchRaw(key, lat, lon, units()) }
             val data = withContext(Dispatchers.IO) { WeatherApi.parse(raw) }
             WeatherApi.saveCache(appContext, raw)
+            try { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(appContext) } catch (e: Exception) { }
             _state.value = WeatherUiState(
                 data = data,
                 loading = false,

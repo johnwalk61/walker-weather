@@ -19,6 +19,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,6 +37,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -43,12 +51,78 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+
+@OptIn(ExperimentalTextApi::class)
+private val AppFontFamily = FontFamily(
+    Font(
+        R.font.google_sans_flex,
+        FontWeight.Normal,
+        variationSettings = FontVariation.Settings(
+            FontVariation.Setting("ROND", 100f),
+            FontVariation.weight(FontWeight.Normal.weight)
+        )
+    ),
+    Font(
+        R.font.google_sans_flex,
+        FontWeight.Medium,
+        variationSettings = FontVariation.Settings(
+            FontVariation.Setting("ROND", 100f),
+            FontVariation.weight(FontWeight.Medium.weight)
+        )
+    ),
+    Font(
+        R.font.google_sans_flex,
+        FontWeight.SemiBold,
+        variationSettings = FontVariation.Settings(
+            FontVariation.Setting("ROND", 100f),
+            FontVariation.weight(FontWeight.SemiBold.weight)
+        )
+    ),
+    Font(
+        R.font.google_sans_flex,
+        FontWeight.Bold,
+        variationSettings = FontVariation.Settings(
+            FontVariation.Setting("ROND", 100f),
+            FontVariation.weight(FontWeight.Bold.weight)
+        )
+    )
+)
+
+/** Condensed-width variant for the big temperature, like Overcast's header digits. */
+@OptIn(ExperimentalTextApi::class)
+private val TallTempFontFamily = FontFamily(
+    Font(
+        R.font.google_sans_flex,
+        FontWeight.Normal,
+        variationSettings = FontVariation.Settings(
+            FontVariation.width(52f),
+            FontVariation.Setting("ROND", 100f)
+        )
+    )
+)
+
+private val AppTypography = Typography(
+    titleLarge = TextStyle(fontFamily = AppFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp),
+    titleMedium = TextStyle(fontFamily = AppFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp),
+    bodyLarge = TextStyle(fontFamily = AppFontFamily, fontSize = 16.sp, lineHeight = 24.sp),
+    bodyMedium = TextStyle(fontFamily = AppFontFamily, fontSize = 14.sp, lineHeight = 20.sp),
+    bodySmall = TextStyle(fontFamily = AppFontFamily, fontSize = 12.sp, lineHeight = 16.sp),
+    labelLarge = TextStyle(fontFamily = AppFontFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontFamily = AppFontFamily, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 16.sp),
+    labelSmall = TextStyle(fontFamily = AppFontFamily, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp)
+)
 
 class MainActivity : ComponentActivity() {
     private lateinit var repository: WeatherRepository
@@ -60,7 +134,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             val systemDark = isSystemInDarkTheme()
             var darkTheme by remember { mutableStateOf(preferences.getBoolean("dark_theme", systemDark)) }
-            MaterialTheme(colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(
+                colorScheme = if (darkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this),
+                typography = AppTypography
+            ) {
                 App(
                     repository = repository,
                     darkTheme = darkTheme,
@@ -100,6 +177,12 @@ fun App(
     var speakOn by remember { mutableStateOf(false) }
     var honorDndOn by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
+    var places by remember { mutableStateOf(loadPlaces(appContext)) }
+    var currentPlace by remember { mutableStateOf(currentPlaceName(appContext)) }
+    var pendingPlaceName by remember { mutableStateOf("") }
+    var placeSearchInput by remember { mutableStateOf("") }
+    var placeResults by remember { mutableStateOf<List<SavedPlace>>(emptyList()) }
+    var placeSearching by remember { mutableStateOf(false) }
 
     fun fillFromLastKnownLocation() {
         val lm = appContext.getSystemService(LocationManager::class.java)
@@ -127,6 +210,15 @@ fun App(
         }
     }
 
+    fun switchPlace(place: SavedPlace) {
+        val lat = "%.5f".format(Locale.ROOT, place.latitude)
+        val lon = "%.5f".format(Locale.ROOT, place.longitude)
+        repository.saveSettings(repository.apiKey(), lat, lon, repository.units())
+        setCurrentPlace(appContext, place.name)
+        currentPlace = place.name
+        scope.launch { repository.refresh() }
+    }
+
     fun openSettings() {
         apiKeyInput = repository.apiKey()
         latInput = repository.latitude()
@@ -137,6 +229,9 @@ fun App(
         speakOn = AutoRefresh.speakEnabled(appContext)
         honorDndOn = Speaker.honorDndEnabled(appContext)
         settingsError = ""
+        pendingPlaceName = currentPlace
+        placeSearchInput = ""
+        placeResults = emptyList()
         settingsOpen = true
     }
 
@@ -233,10 +328,15 @@ fun App(
             )
         }
     ) { padding ->
+        Box(
+            Modifier.padding(padding).fillMaxSize()
+                .background(conditionGradient(state.data?.currently?.get("icon") ?: "", darkTheme))
+        ) {
+            WeatherEffectLayer(icon = state.data?.currently?.get("icon") ?: "", modifier = Modifier.matchParentSize())
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
             isRefreshing = state.loading,
             onRefresh = { scope.launch { repository.refresh() } },
-            modifier = Modifier.padding(padding).fillMaxSize()
+            modifier = Modifier.fillMaxSize()
         ) {
             if (repository.apiKey().isBlank()) {
                 Column(
@@ -290,7 +390,7 @@ fun App(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                placeLabel.ifBlank { "%.4f, %.4f".format(Locale.ROOT, data.latitude, data.longitude) },
+                                currentPlace.ifBlank { placeLabel.ifBlank { "%.4f, %.4f".format(Locale.ROOT, data.latitude, data.longitude) } },
                                 style = MaterialTheme.typography.headlineSmall,
                                 maxLines = 1
                             )
@@ -307,6 +407,18 @@ fun App(
                                 shape = RoundedCornerShape(50)
                             ) {
                                 Text("Cached", Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    if (places.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(places) { place ->
+                                FilterChip(
+                                    selected = place.name == currentPlace,
+                                    onClick = { switchPlace(place) },
+                                    label = { Text(place.name) },
+                                    leadingIcon = { Text("📍") }
+                                )
                             }
                         }
                     }
@@ -332,16 +444,26 @@ fun App(
                             Text("NOW", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             val (emoji, conditionLabel) = conditionDisplay(data.currently["icon"] ?: "")
                             Column(
-                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(emoji, style = MaterialTheme.typography.displayMedium)
-                                Text(
-                                    "${formatNum(data.currently["temperature"])}$tempUnit",
-                                    fontSize = 84.sp,
-                                    lineHeight = 84.sp,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
-                                )
+                                Text(emoji, style = MaterialTheme.typography.displaySmall)
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Text(
+                                        formatNum(data.currently["temperature"]),
+                                        fontFamily = TallTempFontFamily,
+                                        fontSize = 120.sp,
+                                        lineHeight = 104.sp,
+                                        letterSpacing = (-4).sp
+                                    )
+                                    Text(
+                                        tempUnit,
+                                        fontFamily = TallTempFontFamily,
+                                        fontSize = 36.sp,
+                                        lineHeight = 36.sp,
+                                        modifier = Modifier.padding(top = 14.dp)
+                                    )
+                                }
                                 Text(
                                     data.currently["summary"]?.ifBlank { conditionLabel } ?: conditionLabel,
                                     style = MaterialTheme.typography.titleLarge
@@ -372,6 +494,7 @@ fun App(
                             if (today != null && today.sunsetEpoch > 0) {
                                 DetailRow("Sunset", epochTime(today.sunsetEpoch, "h:mm a"))
                             }
+                            DetailRow("Moon", moonPhaseText(LocalDate.now()))
                         }
                         }
                     }
@@ -430,6 +553,8 @@ fun App(
                             }
                         }
                     }
+
+                    TemperatureChartCard(data.hourly)
 
                     // Hourly strip
                     Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
@@ -503,6 +628,7 @@ fun App(
                 }
             }
         }
+        }
     }
 
     if (appUpdate != null && !updateDismissed) {
@@ -533,14 +659,14 @@ fun App(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(
-                            latInput, { latInput = it },
+                            latInput, { latInput = it; pendingPlaceName = "" },
                             label = { Text("Latitude") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                             singleLine = true
                         )
                         OutlinedTextField(
-                            lonInput, { lonInput = it },
+                            lonInput, { lonInput = it; pendingPlaceName = "" },
                             label = { Text("Longitude") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
@@ -550,6 +676,83 @@ fun App(
                     OutlinedButton(onClick = { useDeviceLocation() }, modifier = Modifier.fillMaxWidth()) {
                         Text("📍 Use my location")
                     }
+                    OutlinedTextField(
+                        placeSearchInput, { placeSearchInput = it },
+                        label = { Text("Search city") },
+                        placeholder = { Text("e.g. Toronto") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    OutlinedButton(
+                        enabled = !placeSearching,
+                        onClick = {
+                            val query = placeSearchInput.trim()
+                            if (query.isBlank()) {
+                                settingsError = "Type a city name to search."
+                                return@OutlinedButton
+                            }
+                            placeSearching = true
+                            scope.launch {
+                                val results = searchPlaces(query)
+                                placeSearching = false
+                                placeResults = results
+                                if (results.isEmpty()) settingsError = "No places found for “$query”."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(if (placeSearching) "Searching…" else "🔍 Search places") }
+                    placeResults.forEach { place ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                latInput = "%.5f".format(Locale.ROOT, place.latitude)
+                                lonInput = "%.5f".format(Locale.ROOT, place.longitude)
+                                pendingPlaceName = place.name
+                                placeResults = emptyList()
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("📍 ${place.name}", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (places.isNotEmpty()) {
+                        Text("Saved places", style = MaterialTheme.typography.titleSmall)
+                        places.forEach { place ->
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    place.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f).clickable {
+                                        latInput = "%.5f".format(Locale.ROOT, place.latitude)
+                                        lonInput = "%.5f".format(Locale.ROOT, place.longitude)
+                                        pendingPlaceName = place.name
+                                        placeResults = emptyList()
+                                    }.padding(vertical = 6.dp)
+                                )
+                                TextButton(onClick = {
+                                    places = places.filterNot { it == place }
+                                    savePlaces(appContext, places)
+                                }) { Text("✕") }
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val la = latInput.trim().toDoubleOrNull()
+                            val lo = lonInput.trim().toDoubleOrNull()
+                            if (la == null || lo == null) {
+                                settingsError = "Enter valid latitude/longitude first."
+                                return@OutlinedButton
+                            }
+                            val nm = pendingPlaceName.ifBlank { "%.4f, %.4f".format(Locale.ROOT, la, lo) }
+                            val newPlace = SavedPlace(nm, la, lo)
+                            if (places.none { it.latitude == la && it.longitude == lo }) {
+                                places = places + newPlace
+                                savePlaces(appContext, places)
+                            }
+                            pendingPlaceName = nm
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save current coordinates as a place") }
                     Text("Units", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("si" to "°C · m/s", "us" to "°F · mph", "ca" to "°C · km/h", "uk2" to "°C · mph").forEach { (value, label) ->
@@ -615,6 +818,8 @@ fun App(
                         lon == null || lon !in -180.0..180.0 -> settingsError = "Longitude must be between -180 and 180."
                         else -> {
                             repository.saveSettings(apiKeyInput, latInput, lonInput, unitsInput)
+                            setCurrentPlace(appContext, pendingPlaceName)
+                            currentPlace = pendingPlaceName
                             AutoRefresh.setInterval(appContext, intervalInput)
                             AutoRefresh.setNotificationsEnabled(appContext, notifOn)
                             AutoRefresh.setSpeakEnabled(appContext, speakOn)
@@ -628,6 +833,20 @@ fun App(
             dismissButton = { TextButton(onClick = { settingsOpen = false }) { Text("Cancel") } }
         )
     }
+}
+
+/** Full-screen ambient gradient by condition (Overcast-style sky background). */
+private fun conditionGradient(icon: String, dark: Boolean): Brush {
+    val stops = when (icon) {
+        "clear-day" -> if (dark) listOf(Color(0xFF0B1E3A), Color(0xFF14406E)) else listOf(Color(0xFF4A90D9), Color(0xFFBFE3FF))
+        "clear-night" -> listOf(Color(0xFF070B1E), Color(0xFF17264A))
+        "rain", "drizzle", "thunderstorm", "hail" ->
+            if (dark) listOf(Color(0xFF101820), Color(0xFF22303E)) else listOf(Color(0xFF5B7A99), Color(0xFFB9CBD9))
+        "snow", "sleet" ->
+            if (dark) listOf(Color(0xFF1B2735), Color(0xFF33455A)) else listOf(Color(0xFFDCE9F5), Color(0xFFF4F9FF))
+        else -> if (dark) listOf(Color(0xFF14181D), Color(0xFF1E242E)) else listOf(Color(0xFFF2F5F9), Color(0xFFE3EAF2))
+    }
+    return Brush.verticalGradient(stops)
 }
 
 /** Animated weather backdrop (rain streaks, drifting snow, sun glow, stars)
@@ -740,6 +959,50 @@ private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
 }
 
 @Composable
+private fun TemperatureChartCard(hourly: List<HourEntry>) {
+    val points = hourly.take(24).mapNotNull { entry -> entry.temperature?.let { entry.epoch to it } }
+    if (points.size < 2) return
+    val lineColor = MaterialTheme.colorScheme.primary
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Temperature — next 24 hours", style = MaterialTheme.typography.titleSmall)
+            Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+                val minT = points.minOf { it.second }
+                val maxT = points.maxOf { it.second }
+                val range = maxOf(maxT - minT, 1.0)
+                val barSlot = size.width / 24f
+                hourly.take(24).forEachIndexed { index, entry ->
+                    val p = (entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0).coerceIn(0.0, 1.0)
+                    if (p > 0) {
+                        val barHeight = (p * size.height * 0.35f).toFloat()
+                        drawRect(
+                            Color(0xFF7FB2E5).copy(alpha = 0.45f),
+                            topLeft = Offset(index * barSlot, size.height - barHeight),
+                            size = androidx.compose.ui.geometry.Size(barSlot * 0.7f, barHeight)
+                        )
+                    }
+                }
+                val scaled = points.mapIndexed { index, (_, temp) ->
+                    Offset(
+                        if (points.size == 1) 0f else index * size.width / (points.size - 1),
+                        (1.0 - (temp - minT) / range).toFloat() * size.height * 0.62f + size.height * 0.08f
+                    )
+                }
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(scaled.first().x, scaled.first().y)
+                    scaled.drop(1).forEach { lineTo(it.x, it.y) }
+                }
+                drawPath(path, lineColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f))
+                scaled.filterIndexed { index, _ -> index % 3 == 0 }.forEach { point ->
+                    drawCircle(lineColor, radius = 4f, center = point)
+                }
+            }
+            Text("Bars: precipitation chance", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
 private fun DetailRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -775,6 +1038,84 @@ private fun conditionDisplay(icon: String): Pair<String, String> = when (icon) {
     "thunderstorm" -> "⛈️" to "Thunderstorm"
     "tornado" -> "🌪️" to "Tornado"
     else -> "🌡️" to icon.replace('-', ' ').replaceFirstChar { it.uppercase() }
+}
+
+private data class SavedPlace(val name: String, val latitude: Double, val longitude: Double)
+
+private fun loadPlaces(context: Context): List<SavedPlace> {
+    val json = context.getSharedPreferences("walker_weather_places", Context.MODE_PRIVATE)
+        .getString("places_json", null) ?: return emptyList()
+    val array = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
+    return (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull null
+        SavedPlace(item.optString("name"), item.optDouble("latitude"), item.optDouble("longitude"))
+    }
+}
+
+private fun savePlaces(context: Context, places: List<SavedPlace>) {
+    val array = JSONArray()
+    places.forEach { place ->
+        array.put(JSONObject().apply {
+            put("name", place.name)
+            put("latitude", place.latitude)
+            put("longitude", place.longitude)
+        })
+    }
+    context.getSharedPreferences("walker_weather_places", Context.MODE_PRIVATE).edit()
+        .putString("places_json", array.toString()).apply()
+}
+
+private fun currentPlaceName(context: Context): String =
+    context.getSharedPreferences("walker_weather_places", Context.MODE_PRIVATE).getString("current_place", "") ?: ""
+
+private fun setCurrentPlace(context: Context, name: String) {
+    context.getSharedPreferences("walker_weather_places", Context.MODE_PRIVATE).edit()
+        .putString("current_place", name).apply()
+}
+
+/** City search via the free Open-Meteo geocoding API (same source Overcast credits). */
+private suspend fun searchPlaces(query: String): List<SavedPlace> = withContext(Dispatchers.IO) {
+    val url = "https://geocoding-api.open-meteo.com/v1/search" +
+        "?name=${URLEncoder.encode(query, "UTF-8")}&count=6&language=en&format=json"
+    val text = httpGetText(url) ?: return@withContext emptyList()
+    val results = runCatching { JSONObject(text).optJSONArray("results") }.getOrNull() ?: return@withContext emptyList()
+    (0 until results.length()).mapNotNull { index ->
+        val item = results.optJSONObject(index) ?: return@mapNotNull null
+        val displayName = listOf(item.optString("name"), item.optString("admin1"), item.optString("country"))
+            .filter { it.isNotBlank() }.distinct().joinToString(", ")
+        if (displayName.isBlank()) null else SavedPlace(displayName, item.optDouble("latitude"), item.optDouble("longitude"))
+    }
+}
+
+private fun httpGetText(url: String): String? = try {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10_000
+        readTimeout = 10_000
+        setRequestProperty("Accept", "application/json")
+    }
+    if (connection.responseCode !in 200..299) null
+    else connection.inputStream.bufferedReader().use { it.readText() }
+} catch (e: Exception) {
+    null
+}
+
+private fun moonPhaseText(date: LocalDate): String {
+    val synodic = 29.53058867
+    val knownNewMoon = LocalDate.of(2000, 1, 6).toEpochDay().toDouble()
+    val age = (((date.toEpochDay() - knownNewMoon) % synodic) + synodic) % synodic
+    val illumination = (1 - kotlin.math.cos(2 * Math.PI * age / synodic)) / 2
+    val emoji = when {
+        age < 1.84 -> "🌑"
+        age < 5.53 -> "🌒"
+        age < 9.22 -> "🌓"
+        age < 12.91 -> "🌔"
+        age < 16.61 -> "🌕"
+        age < 20.30 -> "🌖"
+        age < 23.99 -> "🌗"
+        age < 27.68 -> "🌘"
+        else -> "🌑"
+    }
+    return "$emoji ${(illumination * 100).roundToInt()}% lit"
 }
 
 private fun formatNum(raw: String?, decimals: Int = 0): String {

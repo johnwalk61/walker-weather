@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import androidx.glance.appwidget.updateAll
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -82,6 +83,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             val raw = WeatherApi.fetchRaw(apiKey, lat, lon, units)
             val data = WeatherApi.parse(raw)
             WeatherApi.saveCache(ctx, raw)
+            try { com.walker.walkerweather.widget.WalkerWeatherWidget().updateAll(ctx) } catch (e: Exception) { }
 
             val prefs = ctx.getSharedPreferences(AutoRefresh.PREFS, Context.MODE_PRIVATE)
             val fingerprint = WeatherApi.alertFingerprint(data)

@@ -9,7 +9,7 @@ Android app (Kotlin/Jetpack Compose, Android 12+) showing current-location weath
 1. Get a free API key at [pirateweather.net](https://pirateweather.net).
 2. Open the gear (⚙) in the app and enter:
    - your **Pirate Weather API key** (stored only on-device, encrypted),
-   - **latitude/longitude** — or tap *📍 Use my location* (device location permission; falls back to manual entry),
+   - **latitude/longitude** — or tap *📍 Use my location* (device location permission; falls back to manual entry), or search by city name (Open-Meteo geocoding) and save places for one-tap switching from the home screen,
    - **units** (si / us / ca / uk2),
    - **auto-refresh interval** (off / 15 / 30 / 60 minutes, background worker),
    - optionally **alert notifications** (+ speak-aloud and Respect-Do-Not-Disturb voice toggles).
@@ -20,6 +20,8 @@ Android app (Kotlin/Jetpack Compose, Android 12+) showing current-location weath
 - **Current conditions card** with animated backdrop by condition (rain/drizzle/thunderstorm streaks, snow/sleet drift, clear-day sun glow, clear-night stars), temperature, feels-like, and detail rows (humidity, wind + compass direction, gusts, dew point, pressure, UV, visibility, cloud cover, precip chance, sunrise/sunset).
 - **Alerts** — active Pirate Weather alerts as cards (title, severity, valid window, description, areas); optional background notifications when the alert set changes, optionally spoken aloud (system text-to-speech), suppressible while Do Not Disturb is on.
 - **Side-scrolling hourly strip** (next 48 hours: time, icon, temperature, precip chance) and **daily strip** (next 10 days: weekday/date, icon, high/low, precip chance, wind).
+- **Overcast-inspired presentation:** tall condensed Google Sans Flex for the big temperature, dynamic Material You colors, and a full-screen ambient gradient + animated effects (rain/snow/sun/stars) behind the content, keyed to the current condition. A 24-hour temperature chart with precipitation bars and a moon-phase row are included too.
+- **Home-screen widget:** current temperature/condition, today's high/low, and next precip chance, following the system theme and refreshed whenever new data arrives.
 - **Auto-refresh on a schedule** via WorkManager; the worker also refreshes the on-device cache so the app opens with recent data, and alerts you to changes. Manual ⟳ Update / pull-to-refresh any time; also refreshes on resume if no data yet.
 - **Offline-friendly:** last successful response is cached locally; failures keep showing the last good data with an error banner. Dark/light theme follows your system by default (toggle in Settings).
 
