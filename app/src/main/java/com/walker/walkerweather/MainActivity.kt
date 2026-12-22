@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,6 +85,9 @@ fun App(
     val appContext = LocalContext.current
     val scope = rememberCoroutineScope()
     var settingsOpen by remember { mutableStateOf(false) }
+    var appUpdate by remember { mutableStateOf<AppUpdate?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    var lastUpdateCheck by remember { mutableLongStateOf(0L) }
     var placeLabel by remember { mutableStateOf("") }
 
     // Settings form state (loaded from prefs each time the dialog opens).
@@ -146,6 +150,19 @@ fun App(
         }
     }
 
+    fun checkForUpdates() {
+        Toast.makeText(appContext, "Checking GitHub for updates…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            when (val outcome = UpdateChecker.checkVerbose(appContext, "walker-weather")) {
+                is UpdateChecker.UpdateCheckOutcome.Found -> { appUpdate = outcome.update; updateDismissed = false }
+                is UpdateChecker.UpdateCheckOutcome.UpToDate ->
+                    Toast.makeText(appContext, "You're up to date (v${UpdateChecker.installedVersion(appContext)}; latest is v${outcome.latestTag})", Toast.LENGTH_LONG).show()
+                is UpdateChecker.UpdateCheckOutcome.Failed ->
+                    Toast.makeText(appContext, outcome.message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (repository.apiKey().isNotBlank()) repository.refresh()
     }
@@ -156,6 +173,25 @@ fun App(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && state.data == null && repository.apiKey().isNotBlank()) {
                 scope.launch { repository.refresh() }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    // Re-check for app updates on resume (throttled to hourly).
+    DisposableEffect(Unit) {
+        val activity = appContext as? ComponentActivity
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val now = System.currentTimeMillis()
+                if (now - lastUpdateCheck > 3_600_000L) {
+                    lastUpdateCheck = now
+                    scope.launch {
+                        val found = UpdateChecker.check(appContext, "walker-weather")
+                        if (found != null) { appUpdate = found; updateDismissed = false }
+                    }
+                }
             }
         }
         activity?.lifecycle?.addObserver(observer)
@@ -295,24 +331,26 @@ fun App(
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("NOW", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             val (emoji, conditionLabel) = conditionDisplay(data.currently["icon"] ?: "")
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
                                 Text(emoji, style = MaterialTheme.typography.displayMedium)
-                                Spacer(Modifier.width(16.dp))
-                                Column {
-                                    Text(
-                                        "${formatNum(data.currently["temperature"])}$tempUnit",
-                                        style = MaterialTheme.typography.displaySmall
-                                    )
-                                    Text(
-                                        data.currently["summary"]?.ifBlank { conditionLabel } ?: conditionLabel,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "Feels like ${formatNum(data.currently["apparentTemperature"])}$tempUnit",
-                                        style = MaterialTheme.typography.bodyLarge
-                                    )
-                                }
+                                Text(
+                                    "${formatNum(data.currently["temperature"])}$tempUnit",
+                                    fontSize = 84.sp,
+                                    lineHeight = 84.sp,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                )
+                                Text(
+                                    data.currently["summary"]?.ifBlank { conditionLabel } ?: conditionLabel,
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Text(
+                                    "Feels like ${formatNum(data.currently["apparentTemperature"])}$tempUnit",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             HorizontalDivider()
                             DetailRow("Humidity", percentText(data.currently["humidity"]))
@@ -467,6 +505,10 @@ fun App(
         }
     }
 
+    if (appUpdate != null && !updateDismissed) {
+        UpdateAvailableDialog(appUpdate!!) { updateDismissed = true }
+    }
+
     if (settingsOpen) {
         AlertDialog(
             onDismissRequest = { settingsOpen = false },
@@ -509,14 +551,14 @@ fun App(
                         Text("📍 Use my location")
                     }
                     Text("Units", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("si" to "°C · m/s", "us" to "°F · mph", "ca" to "°C · km/h", "uk2" to "°C · mph").forEach { (value, label) ->
                             FilterChip(selected = unitsInput == value, onClick = { unitsInput = value }, label = { Text(label) })
                         }
                     }
                     Text("Auto-refresh", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1 hour").forEach { (value, label) ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1h").forEach { (value, label) ->
                             FilterChip(selected = intervalInput == value, onClick = { intervalInput = value }, label = { Text(label) })
                         }
                     }
@@ -551,6 +593,9 @@ fun App(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Test voice") }
+                    OutlinedButton(onClick = { checkForUpdates() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Check for updates")
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Dark theme", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         Switch(checked = darkTheme, onCheckedChange = { onDarkThemeChange(it) })
@@ -653,6 +698,48 @@ private fun WeatherEffectLayer(icon: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun UpdateAvailableDialog(update: AppUpdate, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val dialogScope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Update available: v${update.versionName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (update.notes.isNotBlank()) Text(update.notes.take(900), style = MaterialTheme.typography.bodySmall)
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("Downloading…", style = MaterialTheme.typography.bodySmall)
+                }
+                downloadError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, onClick = {
+                busy = true
+                downloadError = null
+                dialogScope.launch {
+                    try {
+                        val file = UpdateChecker.download(context, update)
+                        val opened = UpdateChecker.openInstaller(context, file)
+                        if (!opened) Toast.makeText(context, "Allow installs from this app, then tap Download & install again.", Toast.LENGTH_LONG).show()
+                        onDismiss()
+                    } catch (e: Exception) {
+                        downloadError = "Download failed: ${e.message}"
+                        busy = false
+                    }
+                }
+            }) { Text(if (busy) "Downloading…" else "Download & install") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Later") } }
+    )
+}
+
+@Composable
 private fun DetailRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
@@ -690,7 +777,7 @@ private fun conditionDisplay(icon: String): Pair<String, String> = when (icon) {
     else -> "🌡️" to icon.replace('-', ' ').replaceFirstChar { it.uppercase() }
 }
 
-private fun formatNum(raw: String?, decimals: Int = 1): String {
+private fun formatNum(raw: String?, decimals: Int = 0): String {
     val value = raw?.toDoubleOrNull() ?: return "—"
     return "%.${decimals}f".format(Locale.ROOT, value)
 }
