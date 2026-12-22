@@ -101,10 +101,16 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                     } else {
                         // Scale the tall temperature to the actual widget height.
                         val widgetSize = LocalSize.current
-                        // Strip only when there is genuinely room: temp stays 60% of height,
-                        // leaving ~40% for labels + strip (needs a tall widget).
-                        val showStrip = stripMode != "off" && widgetSize.height >= 310.dp
-                        val tempHeight = (widgetSize.height * 0.60f).coerceAtLeast(36.dp)
+                        // Strip only when there is genuinely room: reserve space for
+                        // padding + labels + strip, and show it only if the temperature
+                        // still gets at least 110dp — on tall widgets it keeps its full 60%.
+                        val heightAfterStripReserve = widgetSize.height - 135.dp
+                        val showStrip = stripMode != "off" && heightAfterStripReserve >= 110.dp
+                        val tempHeight = if (showStrip) {
+                            minOf(widgetSize.height * 0.60f, heightAfterStripReserve)
+                        } else {
+                            widgetSize.height * 0.60f
+                        }.coerceAtLeast(36.dp)
                         val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                             Configuration.UI_MODE_NIGHT_YES
                         val tempBitmap = remember(temp, widgetSize) {
