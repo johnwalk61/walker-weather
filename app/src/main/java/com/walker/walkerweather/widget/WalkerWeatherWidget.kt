@@ -1,9 +1,20 @@
 package com.walker.walkerweather.widget
 
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.glance.GlanceId
+import androidx.glance.LocalSize
+import androidx.compose.runtime.remember
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.action.actionStartActivity
@@ -13,7 +24,10 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
 import androidx.glance.background
+import androidx.glance.layout.Alignment
 import androidx.glance.layout.Column
+import androidx.glance.layout.Row
+import androidx.glance.layout.width
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.height
@@ -64,14 +78,36 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                             ),
                         )
                     } else {
-                        Text(
-                            text = "$emoji ${temp.roundToInt()}°",
-                            style = TextStyle(
-                                color = GlanceTheme.colors.onSurface,
-                                fontSize = 36.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        )
+                        // Scale the tall temperature to the actual widget height.
+                        val widgetSize = LocalSize.current
+                        val tempHeight = (widgetSize.height * 0.42f).coerceAtLeast(28.dp)
+                        val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                            Configuration.UI_MODE_NIGHT_YES
+                        val tempBitmap = remember(temp, widgetSize) {
+                            val density = context.resources.displayMetrics.density
+                            renderTallTemperature(
+                                context = context,
+                                temperature = "${temp.roundToInt()}°",
+                                maxWidthPx = (widgetSize.width.value * density * 0.9f).toInt(),
+                                maxHeightPx = (tempHeight.value * density).toInt(),
+                                color = if (isNight) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = emoji,
+                                style = TextStyle(
+                                    color = GlanceTheme.colors.onSurface,
+                                    fontSize = (tempHeight.value * 0.38f).sp,
+                                ),
+                            )
+                            Spacer(modifier = GlanceModifier.width(6.dp))
+                            Image(
+                                provider = ImageProvider(tempBitmap),
+                                contentDescription = null,
+                                modifier = GlanceModifier.height(tempHeight)
+                            )
+                        }
                         Text(
                             text = "$label · H ${today?.tempHigh?.roundToInt() ?: "—"}° L ${today?.tempLow?.roundToInt() ?: "—"}°",
                             style = TextStyle(
@@ -104,6 +140,76 @@ class WalkerWeatherWidget : GlanceAppWidget() {
 
 class WalkerWeatherWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = WalkerWeatherWidget()
+}
+
+private var cachedTallTypeface: Typeface? = null
+
+/** Widgets can't load custom fonts, so draw the temperature bitmap with
+ *  Google Sans Flex at condensed width (52), like Overcast's widget. */
+private fun tallTempTypeface(context: Context): Typeface {
+    cachedTallTypeface?.let { return it }
+    val face = try {
+        val file = java.io.File(context.cacheDir, "widget_google_sans_flex.ttf")
+        synchronized(Unit) {
+            if (!file.exists() || file.length() == 0L) {
+                context.resources.openRawResource(com.walker.walkerweather.R.font.google_sans_flex).use { input ->
+                    file.outputStream().use { input.copyTo(it) }
+                }
+            }
+        }
+        Typeface.Builder(file).setFontVariationSettings("'wdth' 52, 'wght' 400, 'ROND' 100").build()
+    } catch (e: Exception) {
+        null
+    } ?: Typeface.DEFAULT
+    cachedTallTypeface = face
+    return face
+}
+
+private fun renderTallTemperature(
+    context: Context,
+    temperature: String,
+    maxWidthPx: Int,
+    maxHeightPx: Int,
+    color: Int
+): Bitmap {
+    val face = tallTempTypeface(context)
+    val hasDegree = temperature.endsWith("°")
+    val digits = temperature.removeSuffix("°")
+    fun paint(size: Float, paintColor: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = paintColor
+        typeface = face
+        letterSpacing = -0.03f
+        textSize = size
+    }
+    val measureSize = 300f
+    val baseDigits = Rect()
+    paint(measureSize, color).getTextBounds(digits, 0, digits.length, baseDigits)
+    val degreeBounds = Rect()
+    if (hasDegree) paint(measureSize * 0.42f, color).getTextBounds("°", 0, 1, degreeBounds)
+    val baseSide = if (hasDegree) degreeBounds.width() + measureSize * 0.05f else 0f
+    val totalW = baseDigits.width() + 2 * baseSide
+    val scale = minOf(
+        maxWidthPx.coerceAtLeast(1).toFloat() / totalW.coerceAtLeast(1f),
+        maxHeightPx.coerceAtLeast(1).toFloat() / baseDigits.height().coerceAtLeast(1)
+    )
+    val size = measureSize * scale
+    val digitBounds = Rect()
+    paint(size, color).getTextBounds(digits, 0, digits.length, digitBounds)
+    val side = if (hasDegree) (degreeBounds.width() * scale) + size * 0.05f else 0f
+    val pad = 2
+    val width = kotlin.math.ceil(digitBounds.width() + 2 * side).toInt() + pad * 2
+    val height = digitBounds.height() + pad * 2
+    val bitmap = Bitmap.createBitmap(width.coerceAtLeast(1), height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val digitsLeft = pad + side
+    canvas.drawText(digits, digitsLeft - digitBounds.left, (pad - digitBounds.top).toFloat(), paint(size, color))
+    if (hasDegree) {
+        val degreeLeft = digitsLeft + digitBounds.width() + size * 0.05f
+        val degBounds = Rect()
+        paint(size * 0.42f, color).getTextBounds("°", 0, 1, degBounds)
+        canvas.drawText("°", degreeLeft - degBounds.left, (pad - degBounds.top).toFloat(), paint(size * 0.42f, color))
+    }
+    return bitmap
 }
 
 private fun conditionDisplay(icon: String): Pair<String, String> = when (icon) {
