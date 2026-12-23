@@ -1,6 +1,7 @@
 package com.walker.walkerweather.widget
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -231,7 +232,18 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                             Box(GlanceModifier.fillMaxWidth().height(1.dp).background(subColor)) {}
                             Spacer(modifier = GlanceModifier.height(6.dp))
                             if (stripMode == "hours") {
-                                Row(GlanceModifier.fillMaxWidth().height(forecastHeight), verticalAlignment = Alignment.Bottom) {
+                                Row(
+                                    GlanceModifier.fillMaxWidth().height(forecastHeight)
+                                        .clickable(
+                                            androidx.glance.appwidget.action.actionStartActivity(
+                                                Intent(context, MainActivity::class.java).apply {
+                                                    putExtra("open_section", "hourly")
+                                                    setData(android.net.Uri.parse("walkerweather://hourly"))
+                                                }
+                                            )
+                                        ),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
                                     data.hourly.drop(1).take(4).forEach { hour ->
                                         val (hEmoji, _) = conditionDisplay(hour.icon)
                                         Column(
@@ -243,6 +255,10 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                                 "${hour.temperature?.roundToInt() ?: "—"}°",
                                                 style = TextStyle(color = contentColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                             )
+                                            hour.precipProbability?.let { p ->
+                                                val pct = (if (p <= 1.0) p * 100 else p).roundToInt()
+                                                Text("💧$pct%", style = TextStyle(color = subColor, fontSize = 10.sp))
+                                            }
                                             Text(
                                                 epochTimeLabel(hour.epoch, "h a"),
                                                 style = TextStyle(color = subColor, fontSize = 11.sp)
@@ -251,7 +267,18 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     }
                                 }
                             } else {
-                                Row(GlanceModifier.fillMaxWidth().height(forecastHeight), verticalAlignment = Alignment.Bottom) {
+                                Row(
+                                    GlanceModifier.fillMaxWidth().height(forecastHeight)
+                                        .clickable(
+                                            androidx.glance.appwidget.action.actionStartActivity(
+                                                Intent(context, MainActivity::class.java).apply {
+                                                    putExtra("open_section", "daily")
+                                                    setData(android.net.Uri.parse("walkerweather://daily"))
+                                                }
+                                            )
+                                        ),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
                                     data.daily.drop(1).take(3).forEach { day ->
                                         val (dEmoji, _) = conditionDisplay(day.icon)
                                         Column(

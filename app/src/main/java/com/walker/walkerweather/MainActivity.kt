@@ -23,6 +23,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -154,6 +156,7 @@ class MainActivity : ComponentActivity() {
                 App(
                     repository = repository,
                     darkTheme = darkTheme,
+                    initialSection = intent?.getStringExtra("open_section"),
                     onDarkThemeChange = { enabled ->
                         darkTheme = enabled
                         preferences.edit().putBoolean("dark_theme", enabled).apply()
@@ -170,7 +173,8 @@ class MainActivity : ComponentActivity() {
 fun App(
     repository: WeatherRepository,
     darkTheme: Boolean,
-    onDarkThemeChange: (Boolean) -> Unit
+    onDarkThemeChange: (Boolean) -> Unit,
+    initialSection: String? = null
 ) {
     val state by repository.state.collectAsState()
     val appContext = LocalContext.current
@@ -203,6 +207,7 @@ fun App(
     var followOn by remember { mutableStateOf(false) }
     var dayPreviewOn by remember { mutableStateOf(false) }
     var rainOn by remember { mutableStateOf(true) }
+    var previewHourInput by remember { mutableIntStateOf(7) }
     var followLocationPending by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
     var places by remember { mutableStateOf(loadPlaces(appContext)) }
@@ -273,6 +278,7 @@ fun App(
         followOn = AutoRefresh.followLocation(appContext)
         dayPreviewOn = AutoRefresh.dayPreviewEnabled(appContext)
         rainOn = AutoRefresh.rainNotificationsEnabled(appContext)
+        previewHourInput = AutoRefresh.previewHour(appContext)
         settingsError = ""
         pendingPlaceName = currentPlace
         placeSearchInput = ""
@@ -384,6 +390,22 @@ fun App(
     var chartSelectedIndex by remember { mutableIntStateOf(-1) }
     var selectedHour by remember { mutableStateOf<HourEntry?>(null) }
     var selectedDay by remember { mutableStateOf<DayEntry?>(null) }
+    // Widget tap-zone deep links: scroll to the hourly/daily section once measured.
+    var hourlySectionY by remember { mutableIntStateOf(-1) }
+    var dailySectionY by remember { mutableIntStateOf(-1) }
+    var deepLinkScrolled by remember { mutableStateOf(false) }
+    LaunchedEffect(initialSection, hourlySectionY, dailySectionY) {
+        if (deepLinkScrolled) return@LaunchedEffect
+        val target = when (initialSection) {
+            "hourly" -> hourlySectionY
+            "daily" -> dailySectionY
+            else -> -1
+        }
+        if (target > 0) {
+            scrollState.animateScrollTo(target)
+            deepLinkScrolled = true
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -573,6 +595,22 @@ fun App(
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (scrubHour == null) {
+                                    val yesterdayTemp = remember(data) { WeatherApi.yesterdayTempAtSameHour(appContext) }
+                                    val diff = yesterdayTemp?.let { y ->
+                                        data.currently["temperature"]?.toDoubleOrNull()?.let { now ->
+                                            kotlin.math.round(now - y).toInt()
+                                        }
+                                    }
+                                    if (diff != null && diff != 0) {
+                                        Text(
+                                            if (diff > 0) "↗ $diff° warmer than yesterday at this hour"
+                                            else "↘ ${-diff}° cooler than yesterday at this hour",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
                             }
                             HorizontalDivider()
                             DetailRow("Humidity", percentText(data.currently["humidity"]))
@@ -682,6 +720,8 @@ fun App(
 
                     state.aqi?.let { AqiCard(it) }
 
+                    state.aqi?.let { PollenCard(it) }
+
                     state.marine?.let { MarineCard(it, repository.units()) }
 
                     TemperatureChartCard(data.hourly, chartSelectedIndex) { chartSelectedIndex = it }
@@ -693,7 +733,7 @@ fun App(
                     RadarCard(latitude = data.latitude, longitude = data.longitude)
 
                     // Hourly strip
-                    Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    Text("Next hours", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp).onGloballyPositioned { hourlySectionY = it.positionInParent().y.toInt() })
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(data.hourly) { hour ->
                             Card(Modifier.width(88.dp).clickable { selectedHour = hour }) {
@@ -720,7 +760,7 @@ fun App(
                     }
 
                     // Daily strip
-                    Text("Next days", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp))
+                    Text("Next days", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.padding(top = 4.dp).onGloballyPositioned { dailySectionY = it.positionInParent().y.toInt() })
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(data.daily) { day ->
                             Card(Modifier.width(128.dp).clickable { selectedDay = day }) {
@@ -806,6 +846,10 @@ fun App(
                     day.uvIndex?.let { DetailRow("UV max", formatNum(it.toString(), 0)) }
                     if (day.sunriseEpoch > 0) DetailRow("Sunrise", epochTime(day.sunriseEpoch, "h:mm a"))
                     if (day.sunsetEpoch > 0) DetailRow("Sunset", epochTime(day.sunsetEpoch, "h:mm a"))
+                    if (day.sunriseEpoch > 0 && day.sunsetEpoch > day.sunriseEpoch) {
+                        DetailRow("Golden hour (evening)", epochRangeLabel(day.sunsetEpoch - 3600, day.sunsetEpoch))
+                        DetailRow("Blue hour (evening)", epochRangeLabel(day.sunsetEpoch, day.sunsetEpoch + 1800))
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { selectedDay = null }) { Text("Done") } }
@@ -998,8 +1042,20 @@ fun App(
                     }
                     SettingsSwitchRow("Speak alerts aloud", "Announce new alerts with the device voice", speakOn) { speakOn = it }
                     SettingsSwitchRow("Respect Do Not Disturb", "Voice announcements only speak while DND is off", honorDndOn) { honorDndOn = it }
-                    SettingsSwitchRow("Morning day preview", "7 AM summary (needs auto-refresh on)", dayPreviewOn) { dayPreviewOn = it }
-                    SettingsSwitchRow("Rain starting soon", "When rain is likely within 3 hours (needs auto-refresh on)", rainOn) { on ->
+                    SettingsSwitchRow("Morning day preview", "Daily summary at the chosen time (needs auto-refresh on)", dayPreviewOn) { dayPreviewOn = it }
+                    if (dayPreviewOn) {
+                        Text("Preview time", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(6, 7, 8, 9).forEach { hour ->
+                                FilterChip(
+                                    selected = previewHourInput == hour,
+                                    onClick = { previewHourInput = hour },
+                                    label = { Text("$hour AM") }
+                                )
+                            }
+                        }
+                    }
+                    SettingsSwitchRow("Rain starting & stopping", "When rain is likely starting (3h) or ending soon (needs auto-refresh on)", rainOn) { on ->
                         rainOn = on
                         if (on && Build.VERSION.SDK_INT >= 33 &&
                             ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -1077,6 +1133,7 @@ fun App(
                             AutoRefresh.setFollowLocation(appContext, followOn)
                             AutoRefresh.setDayPreviewEnabled(appContext, dayPreviewOn)
                             AutoRefresh.setRainNotificationsEnabled(appContext, rainOn)
+                            AutoRefresh.setPreviewHour(appContext, previewHourInput)
                             iconStyle = iconStyleInput
                             appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
                                 .putString("weather_icon_style", iconStyleInput)
@@ -1320,6 +1377,41 @@ private fun AqiCard(aqi: AirQuality) {
     }
 }
 
+private fun pollenLevel(value: Double): String = when {
+    value < 1 -> "None"
+    value < 10 -> "Low"
+    value < 35 -> "Moderate"
+    value < 90 -> "High"
+    else -> "Very high"
+}
+
+@Composable
+private fun PollenCard(aqi: AirQuality) {
+    val pollen = aqi.pollenTodayMax
+    if (pollen.isEmpty()) return
+    val sorted = pollen.entries.sortedByDescending { it.value }
+    val top = sorted.first()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Pollen", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(
+                "🌼 ${top.key} pollen: ${pollenLevel(top.value)} (${top.value.roundToInt()} grains/m³ today)",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            sorted.take(3).forEach { (name, value) ->
+                Text(
+                    "$name ${value.roundToInt()} · ${pollenLevel(value)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private fun epochRangeLabel(start: Long, end: Long): String =
+    "${epochTime(start, "h:mm a")}–${epochTime(end, "h:mm a")}"
+
 @Composable
 private fun SunArcCard(day: DayEntry?) {
     if (day == null || day.sunriseEpoch <= 0 || day.sunsetEpoch <= day.sunriseEpoch) return
@@ -1357,6 +1449,16 @@ private fun SunArcCard(day: DayEntry?) {
                 )
                 Text("${epochTime(day.sunsetEpoch, "h:mm a")} 🌇", style = MaterialTheme.typography.bodySmall)
             }
+            Text(
+                "🌄 Golden hour: ${epochRangeLabel(day.sunriseEpoch, day.sunriseEpoch + 3600)} · ${epochRangeLabel(day.sunsetEpoch - 3600, day.sunsetEpoch)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                "🌆 Blue hour: ${epochRangeLabel(day.sunriseEpoch - 1800, day.sunriseEpoch)} · ${epochRangeLabel(day.sunsetEpoch, day.sunsetEpoch + 1800)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

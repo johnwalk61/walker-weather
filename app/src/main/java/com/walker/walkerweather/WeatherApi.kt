@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -85,7 +86,9 @@ data class WeatherData(
 data class AirQuality(
     val aqi: Int?,
     val pm25: Double?,
-    val hourly: List<Pair<Long, Double>>
+    val hourly: List<Pair<Long, Double>>,
+    /** Today's max pollen (grains/m³) by display name, when the API provides it. */
+    val pollenTodayMax: Map<String, Double> = emptyMap()
 )
 
 data class WeatherUiState(
@@ -231,7 +234,8 @@ object WeatherApi {
     /** Current + next-12-hours US AQI / PM2.5 from the free Open-Meteo air-quality API. */
     fun fetchAqi(latitude: Double, longitude: Double): AirQuality? {
         val url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$latitude&longitude=$longitude" +
-            "&hourly=pm2_5,us_aqi&current=us_aqi,pm2_5&timezone=auto"
+            "&hourly=pm2_5,us_aqi,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen" +
+            "&current=us_aqi,pm2_5&timezone=auto"
         val text = try {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
@@ -261,10 +265,32 @@ object WeatherApi {
         }
         fun JSONObject.optDOrNull(key: String): Double? =
             if (isNull(key)) null else opt(key)?.toString()?.toDoubleOrNull()
+        // Today's max per pollen type (grains/m³); absent/null outside coverage.
+        val pollenTodayMax = mutableMapOf<String, Double>()
+        if (times != null) {
+            val todayStart = java.time.LocalDate.now().atStartOfDay()
+            val tomorrowStart = todayStart.plusDays(1)
+            val pollenVars = listOf(
+                "alder_pollen" to "Alder", "birch_pollen" to "Birch", "grass_pollen" to "Grass",
+                "mugwort_pollen" to "Mugwort", "olive_pollen" to "Olive", "ragweed_pollen" to "Ragweed"
+            )
+            for ((varName, displayName) in pollenVars) {
+                val arr = hourlyObj?.optJSONArray(varName) ?: continue
+                var maxV: Double? = null
+                for (i in 0 until times.length()) {
+                    val whenParsed = runCatching { java.time.LocalDateTime.parse(times.optString(i)) }.getOrNull() ?: continue
+                    if (whenParsed.isBefore(todayStart) || !whenParsed.isBefore(tomorrowStart)) continue
+                    val v = arr.optDouble(i, Double.NaN)
+                    if (!v.isNaN() && (maxV == null || v > maxV)) maxV = v
+                }
+                maxV?.let { pollenTodayMax[displayName] = it }
+            }
+        }
         return AirQuality(
             aqi = current?.optDOrNull("us_aqi")?.let { kotlin.math.round(it).toInt() },
             pm25 = current?.optDOrNull("pm2_5"),
-            hourly = hours
+            hourly = hours,
+            pollenTodayMax = pollenTodayMax
         )
     }
 
@@ -501,6 +527,50 @@ object WeatherApi {
             .putString(CACHE_KEY, raw)
             .putLong(CACHE_AT, System.currentTimeMillis())
             .apply()
+        runCatching { recordTempHistory(context, raw) }
+    }
+
+    private const val HISTORY_PREFS = "walker_weather_history"
+    private const val HISTORY_KEY = "temp_history_json"
+
+    /** Keeps a rolling ~10-day hourly temperature history for "vs yesterday" comparisons. */
+    private fun recordTempHistory(context: Context, raw: String) {
+        val temp = parse(raw).currently["temperature"]?.toDoubleOrNull() ?: return
+        val epoch = System.currentTimeMillis() / 1000
+        val prefs = context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(HISTORY_KEY, "[]") ?: "[]") }.getOrNull() ?: JSONArray()
+        val hourBucket = epoch / 3600
+        val kept = JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val e = item.optLong("epoch", 0L)
+            if (e <= 0 || e / 3600 == hourBucket) continue
+            if (epoch - e > 10 * 24 * 3600) continue
+            kept.put(item)
+        }
+        kept.put(JSONObject().apply {
+            put("epoch", epoch)
+            put("temp", temp)
+        })
+        prefs.edit().putString(HISTORY_KEY, kept.toString()).apply()
+    }
+
+    /** Temperature closest to this time yesterday (within ±90 min), if recorded. */
+    fun yesterdayTempAtSameHour(context: Context): Double? {
+        val prefs = context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(HISTORY_KEY, "[]") ?: "[]") }.getOrNull() ?: return null
+        val target = System.currentTimeMillis() / 1000 - 24 * 3600
+        var best: Pair<Long, Double>? = null
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val e = item.optLong("epoch", 0L)
+            if (e <= 0) continue
+            val t = if (item.isNull("temp")) null else item.optDouble("temp", Double.NaN).takeIf { !it.isNaN() }
+            if (t == null) continue
+            if (best == null || kotlin.math.abs(e - target) < kotlin.math.abs(best.first - target)) best = e to t
+        }
+        val b = best ?: return null
+        return if (kotlin.math.abs(b.first - target) <= 90 * 60) b.second else null
     }
 
     fun loadCache(context: Context): Pair<String, Long>? {

@@ -79,6 +79,13 @@ object AutoRefresh {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("day_preview_enabled", enabled).apply()
     }
 
+    fun previewHour(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("preview_hour", 7)
+
+    fun setPreviewHour(context: Context, hour: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("preview_hour", hour).apply()
+    }
+
     fun rainNotificationsEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("rain_notifications_enabled", true)
 
@@ -152,6 +159,97 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                     }
                 }
             }
+            // Rain-stopping notification: after an upcoming rainy hour, the
+            // first hour back below 50% (with the next hour also dry-ish).
+            if (AutoRefresh.rainNotificationsEnabled(ctx)) {
+                fun probStop(entry: HourEntry): Double =
+                    entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
+                val nowEpochStop = System.currentTimeMillis() / 1000
+                val rainyIdx = data.hourly.indexOfFirst { it.epoch > nowEpochStop && probStop(it) >= 0.5 }
+                if (rainyIdx >= 0) {
+                    var stopHour: HourEntry? = null
+                    for (j in rainyIdx + 1 until data.hourly.size) {
+                        val entry = data.hourly[j]
+                        if (entry.epoch > nowEpochStop + 8 * 3600) break
+                        val next = data.hourly.getOrNull(j + 1)
+                        if (probStop(entry) < 0.5 && (next == null || probStop(next) < 0.5)) {
+                            stopHour = entry
+                            break
+                        }
+                    }
+                    if (stopHour != null) {
+                        val dedupeKey = "rain_stop_notified_${stopHour.epoch}"
+                        if (!prefs.getBoolean(dedupeKey, false)) {
+                            val pct = kotlin.math.round(probStop(stopHour) * 100).toInt()
+                            val timeLabel = Instant.ofEpochSecond(stopHour.epoch).atZone(ZoneId.systemDefault())
+                                .format(DateTimeFormatter.ofPattern("EEE h:mm a", Locale.getDefault()))
+                            val title = "Rain ending soon 🌤"
+                            val body = "Rain likely easing off around $timeLabel ($pct% chance then). Dry window ahead."
+                            notify(ctx, title, body, ("rainstop" + stopHour.epoch).hashCode())
+                            if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
+                                Speaker.speak(ctx, "$title $body")
+                            }
+                            prefs.edit().putBoolean(dedupeKey, true).apply()
+                        }
+                    }
+                }
+            }
+            // Alert starts-soon heads-up: an alert whose window opens within the hour.
+            if (AutoRefresh.notificationsEnabled(ctx)) {
+                val nowEpochAlert = System.currentTimeMillis() / 1000
+                val soon = data.alerts.firstOrNull { it.startEpoch in (nowEpochAlert + 1)..(nowEpochAlert + 3600) }
+                if (soon != null) {
+                    val dedupeKey = "alert_soon_${soon.startEpoch}_${soon.title.hashCode()}"
+                    if (!prefs.getBoolean(dedupeKey, false)) {
+                        val timeLabel = Instant.ofEpochSecond(soon.startEpoch).atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("EEE h:mm a", Locale.getDefault()))
+                        val title = "Weather alert starting soon ⚠️"
+                        val body = "${soon.title} begins around $timeLabel."
+                        notify(ctx, title, body, ("alertsoon" + dedupeKey).hashCode())
+                        if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
+                            Speaker.speak(ctx, "$title $body")
+                        }
+                        prefs.edit().putBoolean(dedupeKey, true).apply()
+                    }
+                }
+            }
+            // Frost/heat threshold notifications for today (once per day each).
+            if (AutoRefresh.notificationsEnabled(ctx) || AutoRefresh.rainNotificationsEnabled(ctx)) {
+                val todayEntry = data.daily.firstOrNull()
+                val isUs = units == "us"
+                val tempSuffix = if (isUs) "°F" else "°C"
+                val dateKey = LocalDate.now().toString()
+                suspend fun speakIfEnabled(text: String) {
+                    if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
+                        Speaker.speak(ctx, text)
+                    }
+                }
+                todayEntry?.tempLow?.let { low ->
+                    if (low <= if (isUs) 32.0 else 0.0) {
+                        val key = "frost_$dateKey"
+                        if (!prefs.getBoolean(key, false)) {
+                            val title = "Frost likely tonight ❄"
+                            val body = "Low of ${kotlin.math.round(low).toInt()}$tempSuffix expected. Protect tender plants and pipes."
+                            notify(ctx, title, body, ("frost" + dateKey).hashCode())
+                            speakIfEnabled("$title $body")
+                            prefs.edit().putBoolean(key, true).apply()
+                        }
+                    }
+                }
+                val high = todayEntry?.apparentHigh ?: todayEntry?.tempHigh
+                high?.let { hi ->
+                    if (hi >= if (isUs) 95.0 else 35.0) {
+                        val key = "heat_$dateKey"
+                        if (!prefs.getBoolean(key, false)) {
+                            val title = "Heat today ☀"
+                            val body = "High of ${kotlin.math.round(hi).toInt()}$tempSuffix expected. Stay hydrated and take care in the sun."
+                            notify(ctx, title, body, ("heat" + dateKey).hashCode())
+                            speakIfEnabled("$title $body")
+                            prefs.edit().putBoolean(key, true).apply()
+                        }
+                    }
+                }
+            }
             val fingerprint = WeatherApi.alertFingerprint(data)
             val previous = prefs.getString("alert_fingerprint", null)
             if (AutoRefresh.notificationsEnabled(ctx) && previous != null && fingerprint.isNotBlank() && fingerprint != previous) {
@@ -169,7 +267,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             // Morning day preview: once per day, on the first worker run in the 7 AM hour.
             if (AutoRefresh.dayPreviewEnabled(ctx)) {
                 val todayDate = LocalDate.now()
-                if (LocalTime.now().hour == 7 && prefs.getString("last_preview_date", null) != todayDate.toString()) {
+                if (LocalTime.now().hour == AutoRefresh.previewHour(ctx) && prefs.getString("last_preview_date", null) != todayDate.toString()) {
                     val day = data.daily.firstOrNull()
                     val tempUnit = if (units == "us") "°F" else "°C"
                     fun fmtTemp(v: Double?): String = v?.let { "${kotlin.math.round(it).toInt()}$tempUnit" } ?: "—"
