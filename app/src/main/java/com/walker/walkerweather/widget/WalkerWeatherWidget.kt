@@ -200,9 +200,10 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                 "symbols" -> {
                                     Text(
                                         text = symbolFor(icon),
+                                        modifier = GlanceModifier.padding(bottom = (tempHeight * 0.05f)),
                                         style = TextStyle(
                                             color = contentColor,
-                                            fontSize = (tempHeight.value * 0.38f).sp,
+                                            fontSize = (tempHeight.value * 0.34f).sp,
                                         ),
                                     )
                                     Spacer(modifier = GlanceModifier.width(6.dp))
@@ -227,9 +228,10 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     } else {
                                         Text(
                                             text = emoji,
+                                        modifier = GlanceModifier.padding(bottom = (tempHeight * 0.05f)),
                                             style = TextStyle(
                                                 color = contentColor,
-                                                fontSize = (tempHeight.value * 0.38f).sp,
+                                                fontSize = (tempHeight.value * 0.34f).sp,
                                             ),
                                         )
                                     }
@@ -238,9 +240,10 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                 else -> {
                                     Text(
                                         text = emoji,
+                                        modifier = GlanceModifier.padding(bottom = (tempHeight * 0.05f)),
                                         style = TextStyle(
                                             color = contentColor,
-                                            fontSize = (tempHeight.value * 0.38f).sp,
+                                            fontSize = (tempHeight.value * 0.34f).sp,
                                         ),
                                     )
                                     Spacer(modifier = GlanceModifier.width(6.dp))
@@ -297,16 +300,16 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                         ),
                                     verticalAlignment = Alignment.Bottom
                                 ) {
-                                    data.hourly.drop(1).take(4).forEach { hour ->
+                                    data.hourly.drop(1).take(3).forEach { hour ->
                                         val (hEmoji, _) = conditionDisplay(hour.icon)
                                         Column(
                                             modifier = GlanceModifier.defaultWeight(),
                                             horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
-                                            Text(hEmoji, style = TextStyle(color = contentColor, fontSize = 16.sp))
+                                            Text(hEmoji, style = TextStyle(color = contentColor, fontSize = 15.sp))
                                             Text(
                                                 "${hour.temperature?.roundToInt() ?: "—"}°",
-                                                style = TextStyle(color = contentColor, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                style = TextStyle(color = contentColor, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                             )
                                             hour.precipProbability?.let { p ->
                                                 val pct = (if (p <= 1.0) p * 100 else p).roundToInt()
@@ -332,7 +335,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                         ),
                                     verticalAlignment = Alignment.Bottom
                                 ) {
-                                    data.daily.drop(1).take(3).forEach { day ->
+                                    data.daily.drop(1).take(2).forEach { day ->
                                         val (dEmoji, _) = conditionDisplay(day.icon)
                                         Column(
                                             modifier = GlanceModifier.defaultWeight(),
