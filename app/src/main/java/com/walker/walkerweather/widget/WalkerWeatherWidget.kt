@@ -10,6 +10,13 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.appwidget.state.getAppWidgetState
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKeys
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.glance.GlanceId
@@ -46,6 +53,11 @@ import com.walker.walkerweather.MainActivity
 import com.walker.walkerweather.WeatherApi
 import kotlin.math.roundToInt
 
+/** Per-widget-instance place chosen in the widget configuration screen. */
+val WidgetPlaceNameKey = stringPreferencesKey("widget_place_name")
+val WidgetPlaceLatitudeKey = stringPreferencesKey("widget_place_latitude")
+val WidgetPlaceLongitudeKey = stringPreferencesKey("widget_place_longitude")
+
 /** Home-screen widget: current temperature/condition, today's high/low, next precip chance. */
 class WalkerWeatherWidget : GlanceAppWidget() {
     // Exact gives us the real size on every resize (like Overcast), so the
@@ -54,8 +66,42 @@ class WalkerWeatherWidget : GlanceAppWidget() {
 
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val saved = WeatherApi.loadCache(context)
-        val data = saved?.first?.let { raw -> runCatching { WeatherApi.parse(raw) }.getOrNull() }
+        // Per-instance place (set by ConfigureWidgetActivity); falls back to
+        // the main cached location when this widget instance has none chosen.
+        val glancePrefs = getAppWidgetState<Preferences>(context, id)
+        val placeName = glancePrefs[WidgetPlaceNameKey]
+        val placeLat = glancePrefs[WidgetPlaceLatitudeKey]?.toDoubleOrNull()
+        val placeLon = glancePrefs[WidgetPlaceLongitudeKey]?.toDoubleOrNull()
+        val cachedData = WeatherApi.loadCache(context)?.first?.let { raw ->
+            runCatching { WeatherApi.parse(raw) }.getOrNull()
+        }
+        val data = if (placeLat != null && placeLon != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val securePrefs = EncryptedSharedPreferences.create(
+                        "walker_weather_secure",
+                        MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
+                        context,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                    )
+                    val apiKey = securePrefs.getString("api_key", "") ?: ""
+                    val units = securePrefs.getString("units", "si") ?: "si"
+                    val storedProvider = securePrefs.getString("provider", "pirate") ?: "pirate"
+                    val provider = if (storedProvider == "pirate" && apiKey.isBlank()) "openmeteo" else storedProvider
+                    val raw = WeatherApi.fetchRaw(
+                        apiKey,
+                        "%.5f".format(java.util.Locale.ROOT, placeLat),
+                        "%.5f".format(java.util.Locale.ROOT, placeLon),
+                        units,
+                        provider
+                    )
+                    WeatherApi.parse(raw)
+                }.getOrNull()
+            } ?: cachedData
+        } else {
+            cachedData
+        }
         val temp = data?.currently?.get("temperature")?.toDoubleOrNull()
         val icon = data?.currently?.get("icon") ?: ""
         val (emoji, label) = conditionDisplay(icon)
@@ -127,7 +173,8 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                         val showStrip = stripMode != "off" && widgetSize.height >= 100.dp
                         val forecastHeight = if (showStrip) (widgetSize.height * 0.36f).coerceIn(56.dp, 120.dp) else 0.dp
                         val forecastGap = if (showStrip) 6.dp else 0.dp
-                        val labelsReserve = if (nextPrecip != null) 56.dp else 40.dp
+                        val labelsReserve = (if (nextPrecip != null) 56.dp else 40.dp) +
+                            if (!placeName.isNullOrBlank()) 16.dp else 0.dp
                         val tempHeight = (widgetSize.height - 24.dp - labelsReserve - forecastHeight - forecastGap).coerceAtLeast(36.dp)
                         val tempBitmap = remember(temp, widgetSize, bgMode) {
                             val density = context.resources.displayMetrics.density
@@ -140,6 +187,12 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     color = if (useLightText) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
                                 )
                             }.getOrNull()
+                        }
+                        placeName?.let { label ->
+                            Text(
+                                label,
+                                style = TextStyle(color = subColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            )
                         }
                         Row(modifier = GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                             when (iconStyle) {

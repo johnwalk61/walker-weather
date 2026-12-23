@@ -86,12 +86,43 @@ object AutoRefresh {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("preview_hour", hour).apply()
     }
 
+    fun alertMinSeverity(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("alert_min_severity", "all") ?: "all"
+
+    fun setAlertMinSeverity(context: Context, value: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("alert_min_severity", value).apply()
+    }
+
     fun rainNotificationsEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("rain_notifications_enabled", true)
 
     fun setRainNotificationsEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("rain_notifications_enabled", enabled).apply()
     }
+}
+
+/** Severity ranking for the minimum-severity notification filter. */
+private fun severityRank(severity: String?): Int = when {
+    severity.isNullOrBlank() -> 2
+    severity.contains("extreme", ignoreCase = true) -> 4
+    severity.contains("severe", ignoreCase = true) -> 3
+    severity.contains("watch", ignoreCase = true) -> 3
+    severity.contains("warning", ignoreCase = true) -> 3
+    severity.contains("moderate", ignoreCase = true) -> 2
+    severity.contains("advisory", ignoreCase = true) -> 1
+    severity.contains("statement", ignoreCase = true) -> 1
+    severity.contains("minor", ignoreCase = true) -> 1
+    else -> 2
+}
+
+private fun severityPasses(severity: String?, minSetting: String): Boolean {
+    val minRank = when (minSetting) {
+        "minor" -> 1
+        "moderate" -> 2
+        "severe" -> 3
+        else -> 0
+    }
+    return severityRank(severity) >= minRank
 }
 
 /**
@@ -197,7 +228,10 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             // Alert starts-soon heads-up: an alert whose window opens within the hour.
             if (AutoRefresh.notificationsEnabled(ctx)) {
                 val nowEpochAlert = System.currentTimeMillis() / 1000
-                val soon = data.alerts.firstOrNull { it.startEpoch in (nowEpochAlert + 1)..(nowEpochAlert + 3600) }
+                val soon = data.alerts.firstOrNull {
+                    it.startEpoch in (nowEpochAlert + 1)..(nowEpochAlert + 3600) &&
+                        severityPasses(it.severity, AutoRefresh.alertMinSeverity(ctx))
+                }
                 if (soon != null) {
                     val dedupeKey = "alert_soon_${soon.startEpoch}_${soon.title.hashCode()}"
                     if (!prefs.getBoolean(dedupeKey, false)) {
@@ -259,9 +293,11 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                     .filter { !it.isNullOrBlank() }
                     .joinToString(" — ")
                     .ifBlank { "A new weather alert is active. Open Walker Weather for details." }
-                notify(ctx, title, body, fingerprint.hashCode(), section = "alerts")
-                if (AutoRefresh.speakEnabled(ctx)) {
-                    Speaker.speak(ctx, "$title. $body")
+                if (severityPasses(first?.severity, AutoRefresh.alertMinSeverity(ctx))) {
+                    notify(ctx, title, body, fingerprint.hashCode(), section = "alerts")
+                    if (AutoRefresh.speakEnabled(ctx)) {
+                        Speaker.speak(ctx, "$title. $body")
+                    }
                 }
             }
             // Morning day preview: once per day, on the first worker run in the 7 AM hour.

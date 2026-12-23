@@ -1,6 +1,7 @@
 package com.walker.walkerweather
 
 import android.Manifest
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -52,6 +53,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.glance.appwidget.updateAll
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.lifecycle.lifecycleScope
+import com.walker.walkerweather.widget.WidgetPlaceNameKey
+import com.walker.walkerweather.widget.WidgetPlaceLatitudeKey
+import com.walker.walkerweather.widget.WidgetPlaceLongitudeKey
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -208,6 +215,7 @@ fun App(
     var dayPreviewOn by remember { mutableStateOf(false) }
     var rainOn by remember { mutableStateOf(true) }
     var previewHourInput by remember { mutableIntStateOf(7) }
+    var alertMinSevInput by remember { mutableStateOf("all") }
     var followLocationPending by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
     var places by remember { mutableStateOf(loadPlaces(appContext)) }
@@ -279,6 +287,7 @@ fun App(
         dayPreviewOn = AutoRefresh.dayPreviewEnabled(appContext)
         rainOn = AutoRefresh.rainNotificationsEnabled(appContext)
         previewHourInput = AutoRefresh.previewHour(appContext)
+        alertMinSevInput = AutoRefresh.alertMinSeverity(appContext)
         settingsError = ""
         pendingPlaceName = currentPlace
         placeSearchInput = ""
@@ -632,6 +641,12 @@ fun App(
                             DetailRow("Visibility", "${formatNum(data.currently["visibility"])} $distUnit")
                             DetailRow("Cloud cover", percentText(data.currently["cloudCover"]))
                             DetailRow("Precip chance", percentText(data.currently["precipProbability"]))
+                            state.otherTemp?.let { altTemp ->
+                                DetailRow(
+                                    "Alt source (${state.otherProviderLabel ?: "other"})",
+                                    "${formatNum(altTemp.toString())}$tempUnit"
+                                )
+                            }
                             val today = data.daily.firstOrNull()
                             if (today != null && today.sunriseEpoch > 0) {
                                 DetailRow("Sunrise", epochTime(today.sunriseEpoch, "h:mm a"))
@@ -640,6 +655,11 @@ fun App(
                                 DetailRow("Sunset", epochTime(today.sunsetEpoch, "h:mm a"))
                             }
                             DetailRow("Moon", moonPhaseText(LocalDate.now()))
+                            val moonEvents = remember(data.latitude, data.longitude) {
+                                moonRiseSet(LocalDate.now(), data.latitude, data.longitude)
+                            }
+                            moonEvents.first?.let { DetailRow("Moonrise", epochTime(it, "h:mm a")) }
+                            moonEvents.second?.let { DetailRow("Moonset", epochTime(it, "h:mm a")) }
                             state.storm?.let { stormData ->
                                 stormRiskLabel(stormData)?.let { label -> DetailRow("Storm risk", label) }
                             }
@@ -706,6 +726,10 @@ fun App(
                     state.marine?.let { MarineCard(it, repository.units()) }
 
                     TemperatureChartCard(data.hourly, chartSelectedIndex) { chartSelectedIndex = it }
+
+                    MinutelyRainCard(data.minutely, repository.units())
+
+                    TempHistoryCard(appContext)
 
                     SunArcCard(data.daily.firstOrNull())
 
@@ -1082,6 +1106,19 @@ fun App(
                             }
                         )
                     }
+                    if (notifOn) {
+                        Text("Alert severity", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("all" to "All alerts", "minor" to "Minor+", "moderate" to "Moderate+", "severe" to "Severe+").forEach { (value, label) ->
+                                FilterChip(selected = alertMinSevInput == value, onClick = { alertMinSevInput = value }, label = { Text(label) })
+                            }
+                        }
+                        Text(
+                            "Only notifications at this severity or above (the in-app banner still shows all).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     SettingsSwitchRow("Speak alerts aloud", "Announce new alerts with the device voice", speakOn) { speakOn = it }
                     SettingsSwitchRow("Respect Do Not Disturb", "Voice announcements only speak while DND is off", honorDndOn) { honorDndOn = it }
                     SettingsSwitchRow("Morning day preview", "Daily summary at the chosen time (needs auto-refresh on)", dayPreviewOn) { dayPreviewOn = it }
@@ -1176,6 +1213,7 @@ fun App(
                             AutoRefresh.setDayPreviewEnabled(appContext, dayPreviewOn)
                             AutoRefresh.setRainNotificationsEnabled(appContext, rainOn)
                             AutoRefresh.setPreviewHour(appContext, previewHourInput)
+                            AutoRefresh.setAlertMinSeverity(appContext, alertMinSevInput)
                             iconStyle = iconStyleInput
                             appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
                                 .putString("weather_icon_style", iconStyleInput)
@@ -1536,6 +1574,92 @@ private fun SunArcCard(day: DayEntry?) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun MinutelyRainCard(minutely: List<MinuteEntry>, units: String) {
+    val points = minutely.take(61)
+    if (points.size < 10) return
+    val threshold = if (units == "us") 0.005 else 0.05
+    fun isRain(entry: MinuteEntry): Boolean {
+        val intensity = entry.precipIntensity ?: 0.0
+        val prob = entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
+        return intensity >= threshold || (intensity > 0.0 && prob >= 0.5)
+    }
+    val firstRain = points.indexOfFirst { isRain(it) }
+    val lastRain = points.indices.lastOrNull { isRain(points[it]) }
+    val summary = when {
+        firstRain < 0 -> "No rain expected in the next hour."
+        firstRain == 0 -> "Rain now" + (lastRain?.let { idx ->
+            if (idx < points.lastIndex) ", easing around ${epochTime(points[idx].epoch, "h:mm a")}" else ""
+        } ?: "")
+        else -> "Rain starting in ~$firstRain min (around ${epochTime(points[firstRain].epoch, "h:mm a")})" + (lastRain?.let { idx ->
+            if (idx < points.lastIndex) ", easing by ${epochTime(points[idx].epoch, "h:mm a")}" else ""
+        } ?: "")
+    }
+    val maxIntensity = points.maxOfOrNull { it.precipIntensity ?: 0.0 } ?: 0.0
+    val primary = MaterialTheme.colorScheme.primary
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Next hour rain", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(summary, style = MaterialTheme.typography.bodyMedium)
+            Canvas(Modifier.fillMaxWidth().height(64.dp)) {
+                if (points.isNotEmpty()) {
+                    val barWidth = size.width / points.size
+                    points.forEachIndexed { idx, entry ->
+                        val v = entry.precipIntensity ?: 0.0
+                        val h = if (maxIntensity > 0) (v / maxIntensity * size.height).toFloat().coerceAtLeast(if (v > 0) 3f else 0f) else 0f
+                        if (h > 0f) {
+                            drawRect(
+                                color = primary,
+                                topLeft = Offset(idx * barWidth, size.height - h),
+                                size = Size(barWidth * 0.7f, h)
+                            )
+                        }
+                    }
+                }
+                drawLine(primary, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 2f)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Now", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("+30 min", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("+1 hour", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TempHistoryCard(context: Context) {
+    val cutoff = System.currentTimeMillis() / 1000 - 7 * 24 * 3600
+    val history = remember(context) {
+        WeatherApi.loadTempHistory(context).filter { it.first >= cutoff }
+    }
+    if (history.size < 12) return
+    val minTemp = history.minOf { it.second }
+    val maxTemp = history.maxOf { it.second }
+    val primary = MaterialTheme.colorScheme.primary
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Temperature history · 7 days", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Canvas(Modifier.fillMaxWidth().height(90.dp)) {
+                val range = (maxTemp - minTemp).coerceAtLeast(1.0)
+                val stepX = if (history.size > 1) size.width / (history.size - 1) else size.width
+                val path = Path()
+                history.forEachIndexed { idx, (_, temp) ->
+                    val x = idx * stepX
+                    val y = size.height - ((temp - minTemp) / range * size.height).toFloat()
+                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                drawPath(path, color = primary, style = Stroke(width = 3f))
+                drawLine(primary.copy(alpha = 0.4f), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), strokeWidth = 1f)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Low ${minTemp.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("High ${maxTemp.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
@@ -2049,6 +2173,99 @@ private fun windUnitFor(units: String): String = when (units) {
     else -> "m/s"
 }
 
+/** Approximate moonrise/moonset for a local date (low-precision geocentric
+ *  lunar position, altitude crossing zero). Returns (rise, set) epoch seconds. */
+private fun moonRiseSet(date: LocalDate, latitude: Double, longitude: Double): Pair<Long?, Long?> {
+    val zone = ZoneId.systemDefault()
+    val dayStart = date.atStartOfDay(zone).toEpochSecond()
+    fun norm360(x: Double): Double {
+        var v = x % 360.0
+        if (v < 0) v += 360.0
+        return v
+    }
+    fun eccentricAnomaly(meanAnomalyDeg: Double, eccentricity: Double): Double {
+        val mRad = Math.toRadians(norm360(meanAnomalyDeg))
+        var eRad = mRad + eccentricity * kotlin.math.sin(mRad) * (1 + eccentricity * kotlin.math.cos(mRad))
+        repeat(3) {
+            eRad -= (eRad - eccentricity * kotlin.math.sin(eRad) - mRad) /
+                (1 - eccentricity * kotlin.math.cos(eRad))
+        }
+        return eRad
+    }
+    fun altitudeAt(epoch: Long): Double {
+        val jd = epoch / 86400.0 + 2440587.5
+        val d = jd - 2451543.5
+        // Sun true longitude (for sidereal time).
+        val sunW = 282.9404 + 4.70935E-5 * d
+        val sunE = 0.016709 - 1.151E-9 * d
+        val sunM = norm360(356.0470 + 0.9856002585 * d)
+        val sunERad = eccentricAnomaly(sunM, sunE)
+        val sunXv = kotlin.math.cos(sunERad) - sunE
+        val sunYv = kotlin.math.sqrt(1 - sunE * sunE) * kotlin.math.sin(sunERad)
+        val sunLon = norm360(Math.toDegrees(kotlin.math.atan2(sunYv, sunXv)) + sunW)
+        // Moon geocentric ecliptic coordinates.
+        val moonN = norm360(125.1228 - 0.0529538083 * d)
+        val moonI = 5.1454
+        val moonW = norm360(318.0634 + 0.1643573223 * d)
+        val moonERad = eccentricAnomaly(norm360(115.4608 + 13.065350420 * d), 0.0549)
+        val xv = 60.2666 * (kotlin.math.cos(moonERad) - 0.0549)
+        val yv = 60.2666 * kotlin.math.sqrt(1 - 0.0549 * 0.0549) * kotlin.math.sin(moonERad)
+        val v = kotlin.math.atan2(yv, xv)
+        val r = kotlin.math.hypot(xv, yv)
+        val u = v + Math.toRadians(moonW)
+        val cosN = kotlin.math.cos(Math.toRadians(moonN))
+        val sinN = kotlin.math.sin(Math.toRadians(moonN))
+        val cosI = kotlin.math.cos(Math.toRadians(moonI))
+        val sinI = kotlin.math.sin(Math.toRadians(moonI))
+        val xh = r * (cosN * kotlin.math.cos(u) - sinN * kotlin.math.sin(u) * cosI)
+        val yh = r * (sinN * kotlin.math.cos(u) + cosN * kotlin.math.sin(u) * cosI)
+        val zh = r * (kotlin.math.sin(u) * sinI)
+        val lonDeg = norm360(Math.toDegrees(kotlin.math.atan2(yh, xh)))
+        val latDeg = Math.toDegrees(kotlin.math.atan2(zh, kotlin.math.hypot(xh, yh)))
+        // Equatorial coordinates.
+        val eps = Math.toRadians(23.4393 - 3.563E-7 * d)
+        val lonRad = Math.toRadians(lonDeg)
+        val latRad = Math.toRadians(latDeg)
+        val sinDec = kotlin.math.sin(latRad) * kotlin.math.cos(eps) +
+            kotlin.math.cos(latRad) * kotlin.math.sin(lonRad) * kotlin.math.sin(eps)
+        val decRad = kotlin.math.asin(sinDec.coerceIn(-1.0, 1.0))
+        val raDeg = norm360(Math.toDegrees(kotlin.math.atan2(
+            kotlin.math.sin(lonRad) * kotlin.math.cos(eps) - kotlin.math.tan(latRad) * kotlin.math.sin(eps),
+            kotlin.math.cos(lonRad)
+        )))
+        val gmst0Hours = ((sunLon + 180.0) / 15.0) % 24.0
+        val utHours = (epoch % 86400) / 3600.0
+        var lst = (gmst0Hours + utHours + longitude / 15.0) % 24.0
+        if (lst < 0) lst += 24.0
+        var hourAngle = lst - raDeg / 15.0
+        hourAngle = ((hourAngle + 12.0) % 24.0 + 24.0) % 24.0 - 12.0
+        val latObs = Math.toRadians(latitude)
+        val sinAlt = kotlin.math.sin(decRad) * kotlin.math.sin(latObs) +
+            kotlin.math.cos(decRad) * kotlin.math.cos(latObs) * kotlin.math.cos(Math.toRadians(hourAngle * 15.0))
+        return Math.toDegrees(kotlin.math.asin(sinAlt.coerceIn(-1.0, 1.0)))
+    }
+    var rise: Long? = null
+    var set: Long? = null
+    var prevEpoch = dayStart
+    var prevAlt = altitudeAt(prevEpoch)
+    var epoch = dayStart + 300
+    while (epoch <= dayStart + 86400) {
+        val alt = altitudeAt(epoch)
+        if (rise == null && prevAlt < 0 && alt >= 0) {
+            val frac = -prevAlt / (alt - prevAlt)
+            rise = prevEpoch + ((epoch - prevEpoch) * frac).toLong()
+        }
+        if (set == null && prevAlt >= 0 && alt < 0) {
+            val frac = prevAlt / (prevAlt - alt)
+            set = prevEpoch + ((epoch - prevEpoch) * frac).toLong()
+        }
+        prevEpoch = epoch
+        prevAlt = alt
+        epoch += 300
+    }
+    return rise to set
+}
+
 private fun moonPhaseText(date: LocalDate): String {
     val synodic = 29.53058867
     val knownNewMoon = LocalDate.of(2000, 1, 6).toEpochDay().toDouble()
@@ -2103,5 +2320,85 @@ private fun ageText(millis: Long): String {
         seconds < 3600 -> "${seconds / 60} min ago"
         seconds < 86400 -> "${seconds / 3600}h ago"
         else -> "${seconds / 86400}d ago"
+    }
+}
+
+/** Per-widget configuration: pick the main location or any saved place for this widget instance. */
+class ConfigureWidgetActivity : ComponentActivity() {
+    private var appWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setResult(RESULT_CANCELED)
+        appWidgetId = intent?.extras?.getInt(
+            AppWidgetManager.EXTRA_APPWIDGET_ID,
+            AppWidgetManager.INVALID_APPWIDGET_ID
+        ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+            finish()
+            return
+        }
+        val places = loadPlaces(this)
+        val securePrefs = androidx.security.crypto.EncryptedSharedPreferences.create(
+            "walker_weather_secure",
+            androidx.security.crypto.MasterKeys.getOrCreate(androidx.security.crypto.MasterKeys.AES256_GCM_SPEC),
+            this,
+            androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+        val mainLat = securePrefs.getString("latitude", "")?.toDoubleOrNull()
+        val mainLon = securePrefs.getString("longitude", "")?.toDoubleOrNull()
+        val mainName = currentPlaceName(this).ifBlank { "Main location" }
+        setContent {
+            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                Column(
+                    Modifier.fillMaxSize().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Choose widget location", style = MaterialTheme.typography.headlineSmall)
+                    Text("This widget instance will show weather for:", style = MaterialTheme.typography.bodyMedium)
+                    if (mainLat != null && mainLon != null) {
+                        Button(
+                            onClick = { choose(mainName, mainLat, mainLon) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("📍 $mainName (main)") }
+                    }
+                    places.forEach { place ->
+                        OutlinedButton(
+                            onClick = { choose(place.name, place.latitude, place.longitude) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("📍 ${place.name}") }
+                    }
+                    if (places.isEmpty()) {
+                        Text(
+                            "No saved places yet — add some in Walker Weather Settings (city search), then re-add the widget.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { finish() }) { Text("Cancel") }
+                }
+            }
+        }
+    }
+
+    private fun choose(name: String, latitude: Double, longitude: Double) {
+        lifecycleScope.launch {
+            runCatching {
+                val manager = GlanceAppWidgetManager(this@ConfigureWidgetActivity)
+                val glanceId = manager.getGlanceIdBy(appWidgetId)
+                updateAppWidgetState(this@ConfigureWidgetActivity, glanceId) { prefs ->
+                    prefs[WidgetPlaceNameKey] = name
+                    prefs[WidgetPlaceLatitudeKey] = latitude.toString()
+                    prefs[WidgetPlaceLongitudeKey] = longitude.toString()
+                }
+                com.walker.walkerweather.widget.WalkerWeatherWidget().update(this@ConfigureWidgetActivity, glanceId)
+            }
+            setResult(
+                RESULT_OK,
+                Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+            )
+            finish()
+        }
     }
 }

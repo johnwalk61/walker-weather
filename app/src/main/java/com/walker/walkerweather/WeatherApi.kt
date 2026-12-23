@@ -45,6 +45,13 @@ data class HourEntry(
     val pressure: Double? = null
 )
 
+data class MinuteEntry(
+    val epoch: Long,
+    val precipIntensity: Double?,
+    val precipProbability: Double?,
+    val precipType: String?
+)
+
 data class DayEntry(
     val epoch: Long,
     val icon: String,
@@ -80,7 +87,8 @@ data class WeatherData(
     val daily: List<DayEntry>,
     val alerts: List<WeatherAlert>,
     val latitude: Double,
-    val longitude: Double
+    val longitude: Double,
+    val minutely: List<MinuteEntry> = emptyList()
 )
 
 data class AirQuality(
@@ -96,6 +104,8 @@ data class WeatherUiState(
     val aqi: AirQuality? = null,
     val marine: MarineData? = null,
     val storm: StormRiskData? = null,
+    val otherTemp: Double? = null,
+    val otherProviderLabel: String? = null,
     val loading: Boolean = false,
     val error: String? = null,
     val fetchedAt: Long? = null,
@@ -200,6 +210,19 @@ object WeatherApi {
                 )
             }
         }
+        val minutely = mutableListOf<MinuteEntry>()
+        val minutelyData = root.optJSONObject("minutely")?.optJSONArray("data")
+        if (minutelyData != null) {
+            for (i in 0 until minOf(minutelyData.length(), 61)) {
+                val item = minutelyData.optJSONObject(i) ?: continue
+                minutely += MinuteEntry(
+                    epoch = item.optLong("time"),
+                    precipIntensity = item.optD("precipIntensity"),
+                    precipProbability = item.optD("precipProbability"),
+                    precipType = item.optString("precipType").ifBlank { null }
+                )
+            }
+        }
         val alerts = mutableListOf<WeatherAlert>()
         val alertsArray = root.optJSONArray("alerts")
         if (alertsArray != null) {
@@ -227,7 +250,8 @@ object WeatherApi {
             daily = daily,
             alerts = alerts,
             latitude = root.optDouble("latitude"),
-            longitude = root.optDouble("longitude")
+            longitude = root.optDouble("longitude"),
+            minutely = minutely
         )
     }
 
@@ -434,13 +458,35 @@ object WeatherApi {
                 )
             }
         }
+        // Synthesized minutely for the next hour by interpolating hourly precip.
+        fun lerp(a: Double?, b: Double?, frac: Double): Double? = when {
+            a != null && b != null -> a + (b - a) * frac
+            a != null -> a
+            else -> b
+        }
+        val minutely = mutableListOf<MinuteEntry>()
+        val baseIdx = hourly.indexOfFirst { it.epoch > nowSec - 3600 }
+        if (baseIdx >= 0 && hourly.size > 1) {
+            val base = hourly[baseIdx]
+            val next = hourly.getOrNull(baseIdx + 1)
+            for (m in 0..60) {
+                val frac = m / 60.0
+                minutely += MinuteEntry(
+                    epoch = base.epoch + m * 60L,
+                    precipIntensity = lerp(base.precipIntensity, next?.precipIntensity, frac),
+                    precipProbability = lerp(base.precipProbability, next?.precipProbability, frac),
+                    precipType = null
+                )
+            }
+        }
         return WeatherData(
             currently = currently,
             hourly = hourly,
             daily = daily,
             alerts = emptyList(),
             latitude = root.optDouble("latitude"),
-            longitude = root.optDouble("longitude")
+            longitude = root.optDouble("longitude"),
+            minutely = minutely
         )
     }
 
@@ -573,6 +619,20 @@ object WeatherApi {
         return if (kotlin.math.abs(b.first - target) <= 90 * 60) b.second else null
     }
 
+    /** Recorded (epoch, temperature) history, oldest first — for the history graph. */
+    fun loadTempHistory(context: Context): List<Pair<Long, Double>> {
+        val prefs = context.getSharedPreferences(HISTORY_PREFS, Context.MODE_PRIVATE)
+        val arr = runCatching { JSONArray(prefs.getString(HISTORY_KEY, "[]") ?: "[]") }.getOrNull() ?: return emptyList()
+        val out = mutableListOf<Pair<Long, Double>>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val e = item.optLong("epoch", 0L)
+            val t = if (item.isNull("temp")) null else item.optDouble("temp", Double.NaN).takeIf { !it.isNaN() }
+            if (e > 0 && t != null) out += e to t
+        }
+        return out.sortedBy { it.first }
+    }
+
     fun loadCache(context: Context): Pair<String, Long>? {
         val prefs = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
         val raw = prefs.getString(CACHE_KEY, null) ?: return null
@@ -673,11 +733,28 @@ class WeatherRepository(context: Context) {
                 val lo2 = lon.toDoubleOrNull()
                 if (la2 == null || lo2 == null) null else runCatching { WeatherApi.fetchStorm(la2, lo2) }.getOrNull()
             }
+            // Alternate-source temperature for side-by-side comparison (free
+            // Open-Meteo fetch when primary is Pirate; Pirate only if key saved).
+            val alt = withContext(Dispatchers.IO) {
+                runCatching {
+                    val altProvider = if (provider == "pirate") "openmeteo" else "pirate"
+                    if (altProvider == "pirate" && key.isBlank()) {
+                        null
+                    } else {
+                        val altRaw = WeatherApi.fetchRaw(key, lat, lon, units(), altProvider)
+                        val altTemp = WeatherApi.parse(altRaw).currently["temperature"]?.toDoubleOrNull()
+                        val label = if (altProvider == "pirate") "Pirate" else "Open-Meteo"
+                        altTemp?.let { it to label }
+                    }
+                }.getOrNull()
+            }
             _state.value = WeatherUiState(
                 data = data,
                 aqi = aqi,
                 marine = marine,
                 storm = storm,
+                otherTemp = alt?.first,
+                otherProviderLabel = alt?.second,
                 loading = false,
                 error = null,
                 fetchedAt = System.currentTimeMillis(),
