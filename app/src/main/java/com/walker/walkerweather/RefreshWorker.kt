@@ -205,7 +205,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                             .format(DateTimeFormatter.ofPattern("EEE h:mm a", Locale.getDefault()))
                         val title = "Weather alert starting soon ⚠️"
                         val body = "${soon.title} begins around $timeLabel."
-                        notify(ctx, title, body, ("alertsoon" + dedupeKey).hashCode())
+                        notify(ctx, title, body, ("alertsoon" + dedupeKey).hashCode(), section = "alerts")
                         if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
                             Speaker.speak(ctx, "$title $body")
                         }
@@ -259,7 +259,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                     .filter { !it.isNullOrBlank() }
                     .joinToString(" — ")
                     .ifBlank { "A new weather alert is active. Open Walker Weather for details." }
-                notify(ctx, title, body, fingerprint.hashCode())
+                notify(ctx, title, body, fingerprint.hashCode(), section = "alerts")
                 if (AutoRefresh.speakEnabled(ctx)) {
                     Speaker.speak(ctx, "$title. $body")
                 }
@@ -298,7 +298,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
         }
     }
 
-    private fun notify(context: Context, title: String, body: String, id: Int) {
+    private fun notify(context: Context, title: String, body: String, id: Int, section: String? = null) {
         val channelId = "weather_alerts"
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(channelId) == null) {
@@ -306,8 +306,10 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             channel.description = "New Pirate Weather alerts for your location"
             manager.createNotificationChannel(channel)
         }
-        val openIntent = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (section != null) putExtra("open_section", section)
+        }
         val openPi = PendingIntent.getActivity(context, 9200, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, channelId)

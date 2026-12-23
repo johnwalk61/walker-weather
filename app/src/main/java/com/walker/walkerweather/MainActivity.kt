@@ -390,10 +390,17 @@ fun App(
     var chartSelectedIndex by remember { mutableIntStateOf(-1) }
     var selectedHour by remember { mutableStateOf<HourEntry?>(null) }
     var selectedDay by remember { mutableStateOf<DayEntry?>(null) }
+    var showAlertsDialog by remember { mutableStateOf(false) }
     // Widget tap-zone deep links: scroll to the hourly/daily section once measured.
     var hourlySectionY by remember { mutableIntStateOf(-1) }
     var dailySectionY by remember { mutableIntStateOf(-1) }
     var deepLinkScrolled by remember { mutableStateOf(false) }
+    // Tapping an alert notification opens the alert popup directly.
+    LaunchedEffect(initialSection, data?.alerts?.size) {
+        if (initialSection == "alerts" && !data?.alerts.isNullOrEmpty()) {
+            showAlertsDialog = true
+        }
+    }
     LaunchedEffect(initialSection, hourlySectionY, dailySectionY) {
         if (deepLinkScrolled) return@LaunchedEffect
         val target = when (initialSection) {
@@ -640,6 +647,8 @@ fun App(
                         }
                     }
 
+                    DaySummaryCard(data, state.aqi, tempUnit)
+
                     // Rain starting soon (mirrors Walker Info): first upcoming hour at >=50% precip chance.
                     val rainSoon = data.hourly.drop(1).firstOrNull { entry ->
                         val p = entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
@@ -663,57 +672,29 @@ fun App(
                         }
                     }
 
-                    // Alerts
+                    // Alerts: compact banner only; full details in a popup dialog.
                     if (data.alerts.isNotEmpty()) {
-                        Text("⚠️ Alerts (${data.alerts.size})", style = MaterialTheme.typography.titleMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-                        data.alerts.forEach { alert ->
-                            Card(
-                                Modifier.fillMaxWidth(),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-                            ) {
-                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            alert.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (alert.severity.isNotBlank()) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.error,
-                                                shape = RoundedCornerShape(50)
-                                            ) {
-                                                Text(
-                                                    alert.severity.uppercase(Locale.ROOT),
-                                                    Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onError
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        "${epochTime(alert.startEpoch, "EEE h:mm a")} – ${epochTime(alert.endEpoch, "EEE h:mm a")}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
-                                    )
-                                    if (alert.description.isNotBlank()) {
-                                        Text(
-                                            alert.description,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    }
-                                    if (alert.areas.isNotBlank()) {
-                                        Text(
-                                            "Areas: ${alert.areas}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    }
-                                }
+                        Card(
+                            Modifier.fillMaxWidth().clickable { showAlertsDialog = true },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                        ) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("⚠️", style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "${data.alerts.size} weather alert${if (data.alerts.size == 1) "" else "s"}: ${data.alerts.first().title}",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1
+                                )
+                                Text(
+                                    "View ›",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
                             }
                         }
                     }
@@ -853,6 +834,67 @@ fun App(
                 }
             },
             confirmButton = { TextButton(onClick = { selectedDay = null }) { Text("Done") } }
+        )
+    }
+
+    if (showAlertsDialog) {
+        val alerts = data?.alerts.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showAlertsDialog = false },
+            title = { Text("⚠️ Weather alerts") },
+            text = {
+                if (alerts.isEmpty()) {
+                    Text("No active alerts right now.")
+                } else {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        alerts.forEachIndexed { index, alert ->
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        alert.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (alert.severity.isNotBlank()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.error,
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                alert.severity.uppercase(Locale.ROOT),
+                                                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onError
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "${epochTime(alert.startEpoch, "EEE h:mm a")} – ${epochTime(alert.endEpoch, "EEE h:mm a")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (alert.description.isNotBlank()) {
+                                    Text(alert.description, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                if (alert.areas.isNotBlank()) {
+                                    Text(
+                                        "Areas: ${alert.areas}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (index < alerts.lastIndex) HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAlertsDialog = false }) { Text("Done") } }
         )
     }
 
@@ -1373,6 +1415,41 @@ private fun AqiCard(aqi: AirQuality) {
                     }
                 }
             }
+        }
+    }
+}
+
+/** WeatherMaster/Breezy-style plain-language wrap-up of today at the top of the list. */
+@Composable
+private fun DaySummaryCard(data: WeatherData, aqi: AirQuality?, tempUnit: String) {
+    val day = data.daily.firstOrNull() ?: return
+    val parts = mutableListOf<String>()
+    val high = day.tempHigh?.let { "${kotlin.math.round(it).toInt()}°" }
+    val low = day.tempLow?.let { "${kotlin.math.round(it).toInt()}°" }
+    if (high != null || low != null) parts += "High ${high ?: "—"} · Low ${low ?: "—"}"
+    val rainHour = data.hourly.drop(1).take(12).firstOrNull { entry ->
+        val p = entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
+        p >= 0.5
+    }
+    rainHour?.let { entry ->
+        val pct = ((entry.precipProbability ?: 0.0).let { if (it <= 1.0) it * 100 else it }).roundToInt()
+        parts += "Rain likely around ${epochTime(entry.epoch, "h a")} ($pct%)"
+    }
+    if (data.alerts.isNotEmpty()) {
+        parts += "${data.alerts.size} weather alert${if (data.alerts.size == 1) "" else "s"} active"
+    }
+    aqi?.pollenTodayMax?.maxByOrNull { it.value }?.let { (name, value) ->
+        parts += "$name pollen ${pollenLevel(value).lowercase(Locale.getDefault())}"
+    }
+    val isUs = tempUnit == "°F"
+    day.tempLow?.let { lowValue ->
+        if (lowValue <= if (isUs) 32.0 else 0.0) parts += "Frost likely tonight"
+    }
+    if (parts.isEmpty()) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("📋 Today's summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(parts.joinToString(". ") + ".", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
