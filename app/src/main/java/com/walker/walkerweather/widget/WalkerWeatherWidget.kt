@@ -66,18 +66,33 @@ class WalkerWeatherWidget : GlanceAppWidget() {
             .getString("widget_forecast_strip", "hours") ?: "hours"
         val iconStyle = context.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
             .getString("weather_icon_style", "emoji") ?: "emoji"
-        val useLightText = bgMode in setOf("transparent", "translucent", "dark", "sky")
+        // Foreground darkness follows the chosen widget background, not the
+        // system theme — otherwise a Light background in system night mode
+        // ended up with white text/icons on a light surface.
+        val systemNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val themePrefs = context.getSharedPreferences("walker_weather_preferences", Context.MODE_PRIVATE)
+        val themeDark = if (themePrefs.contains("dark_theme")) {
+            themePrefs.getBoolean("dark_theme", systemNight)
+        } else {
+            systemNight
+        }
+        val useLightText = when (bgMode) {
+            "light" -> false
+            "dark", "translucent", "sky", "transparent" -> true
+            else -> themeDark
+        }
 
         provideContent {
             GlanceTheme {
-                val contentColor = if (useLightText) FixedColorProvider(Color.White) else GlanceTheme.colors.onSurface
-                val subColor = if (useLightText) FixedColorProvider(Color(0xCCFFFFFF)) else GlanceTheme.colors.onSurfaceVariant
+                val contentColor = if (useLightText) FixedColorProvider(Color.White) else FixedColorProvider(Color(0xFF1A1C1E))
+                val subColor = if (useLightText) FixedColorProvider(Color(0xCCFFFFFF)) else FixedColorProvider(Color(0xFF5F6368))
                 val bgProvider = when (bgMode) {
                     "dark" -> FixedColorProvider(Color(0xFF10151D))
                     "light" -> FixedColorProvider(Color(0xFFF4F8FB))
                     "translucent" -> FixedColorProvider(Color(0x99000000))
                     "transparent", "sky" -> null
-                    else -> GlanceTheme.colors.surface
+                    else -> FixedColorProvider(if (themeDark) Color(0xFF141218) else Color(0xFFFFFBFE))
                 }
                 Box(GlanceModifier.fillMaxSize()) {
                     if (bgMode == "sky") {
@@ -113,9 +128,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                         val forecastGap = if (showStrip) 6.dp else 0.dp
                         val labelsReserve = if (nextPrecip != null) 56.dp else 40.dp
                         val tempHeight = (widgetSize.height - 24.dp - labelsReserve - forecastHeight - forecastGap).coerceAtLeast(36.dp)
-                        val isNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                            Configuration.UI_MODE_NIGHT_YES
-                        val tempBitmap = remember(temp, widgetSize) {
+                        val tempBitmap = remember(temp, widgetSize, bgMode) {
                             val density = context.resources.displayMetrics.density
                             runCatching {
                                 renderTallTemperature(
@@ -123,7 +136,7 @@ class WalkerWeatherWidget : GlanceAppWidget() {
                                     temperature = "${temp.roundToInt()}°",
                                     maxWidthPx = (widgetSize.width.value * density * 0.9f).toInt(),
                                     maxHeightPx = (tempHeight.value * density).toInt(),
-                                    color = if (useLightText || isNight) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
+                                    color = if (useLightText) 0xFFFFFFFF.toInt() else 0xFF1A1C1E.toInt()
                                 )
                             }.getOrNull()
                         }

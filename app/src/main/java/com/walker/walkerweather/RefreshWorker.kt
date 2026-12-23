@@ -78,6 +78,13 @@ object AutoRefresh {
     fun setDayPreviewEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("day_preview_enabled", enabled).apply()
     }
+
+    fun rainNotificationsEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("rain_notifications_enabled", true)
+
+    fun setRainNotificationsEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("rain_notifications_enabled", enabled).apply()
+    }
 }
 
 /**
@@ -111,6 +118,40 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(ctx)
 
             val prefs = ctx.getSharedPreferences(AutoRefresh.PREFS, Context.MODE_PRIVATE)
+            // Rain-starting notification: first upcoming hour at >=50% precip
+            // chance within 3 hours (mirrors the in-app rain-starting card),
+            // notified once per rain-start time.
+            if (AutoRefresh.rainNotificationsEnabled(ctx)) {
+                fun prob(entry: HourEntry): Double =
+                    entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0
+                val nowEpoch = System.currentTimeMillis() / 1000
+                var rainHour: HourEntry? = null
+                for (i in data.hourly.indices) {
+                    val entry = data.hourly[i]
+                    if (entry.epoch <= nowEpoch) continue
+                    if (entry.epoch > nowEpoch + 3 * 3600) break
+                    if (prob(entry) >= 0.5) {
+                        val prev = data.hourly.getOrNull(i - 1)
+                        if (prev == null || prob(prev) < 0.5) rainHour = entry
+                        break
+                    }
+                }
+                if (rainHour != null) {
+                    val dedupeKey = "rain_notified_${rainHour.epoch}"
+                    if (!prefs.getBoolean(dedupeKey, false)) {
+                        val pct = kotlin.math.round(prob(rainHour) * 100).toInt()
+                        val timeLabel = Instant.ofEpochSecond(rainHour.epoch).atZone(ZoneId.systemDefault())
+                            .format(DateTimeFormatter.ofPattern("EEE h:mm a", Locale.getDefault()))
+                        val title = "Rain starting soon 🌧"
+                        val body = "Rain likely starting around $timeLabel ($pct% chance)."
+                        notify(ctx, title, body, ("rain" + rainHour.epoch).hashCode())
+                        if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
+                            Speaker.speak(ctx, "$title $body")
+                        }
+                        prefs.edit().putBoolean(dedupeKey, true).apply()
+                    }
+                }
+            }
             val fingerprint = WeatherApi.alertFingerprint(data)
             val previous = prefs.getString("alert_fingerprint", null)
             if (AutoRefresh.notificationsEnabled(ctx) && previous != null && fingerprint.isNotBlank() && fingerprint != previous) {

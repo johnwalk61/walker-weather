@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
                     onDarkThemeChange = { enabled ->
                         darkTheme = enabled
                         preferences.edit().putBoolean("dark_theme", enabled).apply()
+                        com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(this)
                     }
                 )
             }
@@ -201,6 +202,7 @@ fun App(
     var widgetStripInput by remember { mutableStateOf("hours") }
     var followOn by remember { mutableStateOf(false) }
     var dayPreviewOn by remember { mutableStateOf(false) }
+    var rainOn by remember { mutableStateOf(true) }
     var followLocationPending by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
     var places by remember { mutableStateOf(loadPlaces(appContext)) }
@@ -270,6 +272,7 @@ fun App(
             .getString("widget_forecast_strip", "hours") ?: "hours"
         followOn = AutoRefresh.followLocation(appContext)
         dayPreviewOn = AutoRefresh.dayPreviewEnabled(appContext)
+        rainOn = AutoRefresh.rainNotificationsEnabled(appContext)
         settingsError = ""
         pendingPlaceName = currentPlace
         placeSearchInput = ""
@@ -337,11 +340,13 @@ fun App(
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
 
-    // Re-check for app updates on resume (throttled to hourly).
+    // Re-check for app updates on resume (throttled to hourly); also repaint
+    // the widget so theme/background changes are reflected immediately.
     DisposableEffect(Unit) {
         val activity = appContext as? ComponentActivity
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(appContext)
                 val now = System.currentTimeMillis()
                 if (now - lastUpdateCheck > 3_600_000L) {
                     lastUpdateCheck = now
@@ -994,6 +999,14 @@ fun App(
                     SettingsSwitchRow("Speak alerts aloud", "Announce new alerts with the device voice", speakOn) { speakOn = it }
                     SettingsSwitchRow("Respect Do Not Disturb", "Voice announcements only speak while DND is off", honorDndOn) { honorDndOn = it }
                     SettingsSwitchRow("Morning day preview", "7 AM summary (needs auto-refresh on)", dayPreviewOn) { dayPreviewOn = it }
+                    SettingsSwitchRow("Rain starting soon", "When rain is likely within 3 hours (needs auto-refresh on)", rainOn) { on ->
+                        rainOn = on
+                        if (on && Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             scope.launch {
@@ -1063,6 +1076,7 @@ fun App(
                             AutoRefresh.setHonorDndEnabled(appContext, honorDndOn)
                             AutoRefresh.setFollowLocation(appContext, followOn)
                             AutoRefresh.setDayPreviewEnabled(appContext, dayPreviewOn)
+                            AutoRefresh.setRainNotificationsEnabled(appContext, rainOn)
                             iconStyle = iconStyleInput
                             appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
                                 .putString("weather_icon_style", iconStyleInput)
