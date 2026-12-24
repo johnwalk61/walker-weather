@@ -231,6 +231,13 @@ fun App(
     var previewHourInput by remember { mutableIntStateOf(7) }
     var alertMinSevInput by remember { mutableStateOf("all") }
     var persistentOn by remember { mutableStateOf(false) }
+    var flatLayoutOn by remember {
+        mutableStateOf(
+            appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE)
+                .getBoolean("flat_layout", false)
+        )
+    }
+    var flatInput by remember { mutableStateOf(false) }
     var windUnitOverride by remember {
         mutableStateOf(appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).getString("wind_unit_override", "") ?: "")
     }
@@ -317,6 +324,7 @@ fun App(
         previewHourInput = AutoRefresh.previewHour(appContext)
         alertMinSevInput = AutoRefresh.alertMinSeverity(appContext)
         persistentOn = AutoRefresh.persistentEnabled(appContext)
+        flatInput = flatLayoutOn
         windUnitInput = windUnitOverride
         pressureUnitInput = pressureUnitOverride
         precipUnitInput = precipUnitOverride
@@ -431,6 +439,28 @@ fun App(
     // Overcast-style scroll collapse: drives hero shrink, backdrop blur and
     // the sticky collapsed summary line (all from one scroll progress).
     val collapseProgress = (scrollState.value / with(LocalDensity.current) { 140.dp.toPx() }).coerceIn(0f, 1f)
+    // Flat (Overcast-style) layout: transparent surfaces scoped to the main
+    // scroll content only, so dialogs/settings keep their normal containers.
+    val contentColorScheme = if (flatLayoutOn) {
+        val base = MaterialTheme.colorScheme
+        val fg = if (darkTheme) Color.White else Color(0xFF10151D)
+        val fgVar = if (darkTheme) Color(0xCCFFFFFF) else Color(0xFF44474F)
+        base.copy(
+            surface = Color.Transparent,
+            surfaceVariant = Color.Transparent,
+            surfaceContainerLowest = Color.Transparent,
+            surfaceContainerLow = Color.Transparent,
+            surfaceContainer = Color.Transparent,
+            surfaceContainerHigh = Color.Transparent,
+            surfaceContainerHighest = Color.Transparent,
+            background = Color.Transparent,
+            onSurface = fg,
+            onSurfaceVariant = fgVar,
+            onBackground = fg
+        )
+    } else {
+        MaterialTheme.colorScheme
+    }
     var chartSelectedIndex by remember { mutableIntStateOf(-1) }
     var selectedHour by remember { mutableStateOf<HourEntry?>(null) }
     var selectedDay by remember { mutableStateOf<DayEntry?>(null) }
@@ -533,6 +563,7 @@ fun App(
                 val windUnit = when (units) { "us", "uk2" -> "mph"; "ca" -> "km/h"; else -> "m/s" }
                 val distUnit = if (units == "us" || units == "uk2") "mi" else "km"
                 val pressureUnit = if (units == "us") "inHg" else "hPa"
+                MaterialTheme(colorScheme = contentColorScheme) {
                 Column(
                     Modifier.fillMaxSize().verticalScroll(scrollState).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -865,6 +896,7 @@ fun App(
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                     )
                     Spacer(Modifier.height(16.dp))
+                }
                 }
             }
         }
@@ -1311,6 +1343,7 @@ fun App(
                         Text("Dark theme", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                         Switch(checked = darkTheme, onCheckedChange = { onDarkThemeChange(it) })
                     }
+                    SettingsSwitchRow("Flat layout (Overcast-style)", "Cards transparent — content sits directly on the gradient", flatInput) { flatInput = it }
                     Text("Weather icons", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("emoji" to "😀 Emoji", "drawn" to "✏️ Drawn", "symbols" to "☀ Symbols", "none" to "None").forEach { (value, label) ->
@@ -1371,6 +1404,7 @@ fun App(
                             AutoRefresh.setPersistentEnabled(appContext, persistentOn)
                             if (!persistentOn) PersistentWeatherNotification.clear(appContext)
                             iconStyle = iconStyleInput
+                            flatLayoutOn = flatInput
                             windUnitOverride = windUnitInput
                             pressureUnitOverride = pressureUnitInput
                             precipUnitOverride = precipUnitInput
@@ -1380,7 +1414,8 @@ fun App(
                                 .putString("widget_forecast_strip", widgetStripInput)
                                 .putString("wind_unit_override", windUnitInput)
                                 .putString("pressure_unit_override", pressureUnitInput)
-                                .putString("precip_unit_override", precipUnitInput).apply()
+                                .putString("precip_unit_override", precipUnitInput)
+                                .putBoolean("flat_layout", flatInput).apply()
                             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(appContext)
                             settingsOpen = false
                             scope.launch { repository.refresh() }
