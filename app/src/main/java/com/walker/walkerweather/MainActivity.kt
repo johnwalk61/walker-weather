@@ -383,11 +383,15 @@ fun App(
         if (!(repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank())) repository.refresh()
     }
 
-    // Retry on resume if we have never successfully loaded data.
+    // Refresh on resume when we have no data yet or it's stale (>10 min), so
+    // opening the app doesn't show an old temperature while widgets (updated
+    // by the worker) already show newer data.
     DisposableEffect(Unit) {
         val activity = appContext as? ComponentActivity
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && state.data == null && !(repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank())) {
+            val isStale = state.fetchedAt == null ||
+                System.currentTimeMillis() - (state.fetchedAt ?: 0L) > 10 * 60 * 1000L
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && (state.data == null || isStale) && !(repository.effectiveProvider() == "pirate" && repository.apiKey().isBlank())) {
                 scope.launch { repository.refresh() }
             }
         }
