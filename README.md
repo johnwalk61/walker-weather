@@ -2,6 +2,8 @@
 
 Developed by John Walker.
 
+> **Classic edition:** active development has moved to **[Walker Climate](https://github.com/johnwalk61/walker-climate)** — the flat, Overcast-inspired mainline app, where new features land first. Walker Weather remains available here with its card layout and will still receive fixes.
+
 Android app (Kotlin/Jetpack Compose, Android 12+) showing current-location weather directly from the **Pirate Weather API** — no Home Assistant required. Inspired by [Overcast](https://github.com/sameerasw/Overcast), including its animated weather effects (rain streaks, drifting snow, sun glow, stars) behind the current-conditions card.
 
 ## Setup
