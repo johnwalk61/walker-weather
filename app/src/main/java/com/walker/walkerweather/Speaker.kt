@@ -16,12 +16,19 @@ import kotlin.coroutines.resume
  *  when the Respect Do Not Disturb preference is enabled. */
 object Speaker {
     fun isDndOn(context: Context): Boolean {
-        val nm = context.getSystemService(NotificationManager::class.java) ?: return false
-        return runCatching { nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL }.getOrDefault(false)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val filterDnd = runCatching {
+            nm?.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        }.getOrDefault(false)
+        if (filterDnd) return true
+        // Fallback: silent/vibrate ringer modes don't always raise the
+        // interruption filter on every OEM/version.
+        val am = context.getSystemService(android.media.AudioManager::class.java)
+        return runCatching { am?.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL }.getOrDefault(false)
     }
 
     fun honorDndEnabled(context: Context): Boolean =
-        context.getSharedPreferences(AutoRefresh.PREFS, Context.MODE_PRIVATE).getBoolean("honor_dnd", false)
+        context.getSharedPreferences(AutoRefresh.PREFS, Context.MODE_PRIVATE).getBoolean("honor_dnd", true)
 
     suspend fun speak(context: Context, text: String, userInitiated: Boolean = false) {
         if (text.isBlank()) return

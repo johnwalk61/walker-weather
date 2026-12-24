@@ -152,6 +152,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         repository = WeatherRepository(this)
+        // One-time migration (v1.26): Respect Do Not Disturb used to default
+        // OFF and saving Settings persisted "false", so spoken alerts talked
+        // through DND at night. Turn it on once for existing installs; users
+        // can disable it again in Settings.
+        val autoPrefs = getSharedPreferences(AutoRefresh.PREFS, MODE_PRIVATE)
+        if (!autoPrefs.getBoolean("honor_dnd_migrated_v126", false)) {
+            autoPrefs.edit()
+                .putBoolean("honor_dnd", true)
+                .putBoolean("honor_dnd_migrated_v126", true)
+                .apply()
+        }
         val preferences = getSharedPreferences("walker_weather_preferences", MODE_PRIVATE)
         setContent {
             val systemDark = isSystemInDarkTheme()

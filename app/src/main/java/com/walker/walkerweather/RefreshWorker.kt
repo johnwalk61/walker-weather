@@ -59,7 +59,7 @@ object AutoRefresh {
     }
 
     fun honorDndEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("honor_dnd", false)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("honor_dnd", true)
 
     fun setHonorDndEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("honor_dnd", enabled).apply()
@@ -295,7 +295,7 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                     .ifBlank { "A new weather alert is active. Open Walker Weather for details." }
                 if (severityPasses(first?.severity, AutoRefresh.alertMinSeverity(ctx))) {
                     notify(ctx, title, body, fingerprint.hashCode(), section = "alerts")
-                    if (AutoRefresh.speakEnabled(ctx)) {
+                    if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
                         Speaker.speak(ctx, "$title. $body")
                     }
                 }
