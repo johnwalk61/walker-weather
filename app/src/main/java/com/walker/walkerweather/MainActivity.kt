@@ -23,6 +23,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -426,6 +428,9 @@ fun App(
     }
 
     val scrollState = rememberScrollState()
+    // Overcast-style scroll collapse: drives hero shrink, backdrop blur and
+    // the sticky collapsed summary line (all from one scroll progress).
+    val collapseProgress = (scrollState.value / with(LocalDensity.current) { 140.dp.toPx() }).coerceIn(0f, 1f)
     var chartSelectedIndex by remember { mutableIntStateOf(-1) }
     var selectedHour by remember { mutableStateOf<HourEntry?>(null) }
     var selectedDay by remember { mutableStateOf<DayEntry?>(null) }
@@ -470,11 +475,14 @@ fun App(
             )
         }
     ) { padding ->
-        Box(
-            Modifier.padding(padding).fillMaxSize()
-                .background(conditionGradient(state.data?.currently?.get("icon") ?: "", darkTheme))
-        ) {
-            WeatherEffectLayer(icon = state.data?.currently?.get("icon") ?: "", modifier = Modifier.matchParentSize())
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            Box(
+                Modifier.matchParentSize()
+                    .blur(radius = (collapseProgress * 18f).dp)
+                    .background(conditionGradient(state.data?.currently?.get("icon") ?: "", darkTheme))
+            ) {
+                WeatherEffectLayer(icon = state.data?.currently?.get("icon") ?: "", modifier = Modifier.matchParentSize())
+            }
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
             isRefreshing = state.loading,
             onRefresh = { scope.launch { repository.refresh() } },
@@ -857,6 +865,37 @@ fun App(
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                     )
                     Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+        // Collapsed sticky summary (Overcast-style): fades in at the top once
+        // the hero has scrolled away — temp · condition · H/L on one line.
+        if (collapseProgress > 0.35f) {
+            data?.let { wd ->
+                val stickyTemp = wd.currently["temperature"]?.toDoubleOrNull()
+                if (stickyTemp != null) {
+                    val (_, stickyLabel) = conditionDisplay(wd.currently["icon"] ?: "")
+                    val stickyToday = wd.daily.firstOrNull()
+                    Box(
+                        Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .alpha(collapseProgress)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            Text(
+                                "${stickyTemp.roundToInt()}° · $stickyLabel · H ${stickyToday?.tempHigh?.roundToInt() ?: "—"}° L ${stickyToday?.tempLow?.roundToInt() ?: "—"}°",
+                                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
