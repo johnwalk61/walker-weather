@@ -118,8 +118,11 @@ object WeatherApi {
     const val CACHE_KEY = "snapshot"
     const val CACHE_AT = "fetched_at"
 
-    fun fetchRaw(apiKey: String, latitude: String, longitude: String, units: String, provider: String = "pirate"): String {
-        val url = if (provider == "openmeteo") {
+    fun fetchRaw(apiKey: String, latitude: String, longitude: String, units: String, provider: String = "pirate", owmKey: String = ""): String {
+        val url = if (provider == "openweather") {
+            if (owmKey.isBlank()) throw IOException("Add your OpenWeatherMap API key in Settings")
+            "https://api.openweathermap.org/data/3.0/onecall?lat=$latitude&lon=$longitude&appid=$owmKey&units=metric&exclude=minutely"
+        } else if (provider == "openmeteo") {
             val tempUnit = if (units == "us") "fahrenheit" else "celsius"
             val windUnit = when (units) { "us", "uk2" -> "mph"; "ca" -> "kmh"; else -> "ms" }
             val precipUnit = if (units == "us") "inch" else "mm"
@@ -143,13 +146,15 @@ object WeatherApi {
         if (code !in 200..299) {
             val body = runCatching { connection.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
             val snippet = body.replace(Regex("\\s+"), " ").trim().take(160).ifBlank { "no response body" }
-            throw IOException("${if (provider == "openmeteo") "Open-Meteo" else "Pirate Weather"} API returned $code: $snippet")
+            throw IOException("${when (provider) { "openmeteo" -> "Open-Meteo"; "openweather" -> "OpenWeatherMap"; else -> "Pirate Weather" }} API returned $code: $snippet")
         }
         return connection.inputStream.bufferedReader().use { it.readText() }
     }
 
-    fun parse(raw: String): WeatherData {
+    fun parse(raw: String, units: String = "si"): WeatherData {
         val root = JSONObject(raw)
+        val currentObj = root.optJSONObject("current")
+        if (currentObj != null && currentObj.has("temp")) return parseOpenWeather(root, currentObj, units)
         if (!root.has("currently") && root.has("current")) return parseOpenMeteo(root)
         val currentlyObj = root.optJSONObject("currently") ?: JSONObject()
         val currently = LinkedHashMap<String, String>()
@@ -344,6 +349,168 @@ object WeatherApi {
         "thunderstorm" -> "Thunderstorm"
         "tornado" -> "Tornado"
         else -> icon.replace('-', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    /** OpenWeatherMap OneCall 3.0 -> WeatherData. Fetched in metric; converted
+     *  here to the display units of the selected preset (like the other parsers'
+     *  outputs), so the rest of the app stays provider-agnostic. */
+    private fun parseOpenWeather(root: JSONObject, current: JSONObject, units: String): WeatherData {
+        fun JSONObject.optD(key: String): Double? =
+            if (isNull(key)) null else opt(key)?.toString()?.toDoubleOrNull()
+        fun tempConv(c: Double?): Double? = c?.let { if (units == "us") it * 9.0 / 5.0 + 32.0 else it }
+        fun windConv(ms: Double?): Double? = ms?.let {
+            when (units) {
+                "us", "uk2" -> it * 2.23694
+                "ca" -> it * 3.6
+                else -> it
+            }
+        }
+        fun precipConv(mm: Double?): Double? = mm?.let { if (units == "us") it / 25.4 else it }
+        fun visConv(m: Double?): Double? = m?.let { if (units == "us" || units == "uk2") it / 1609.344 else it / 1000.0 }
+        fun owmIcon(code: String): String = when (code) {
+            "01d" -> "clear-day"
+            "01n" -> "clear-night"
+            "02d" -> "partly-cloudy-day"
+            "02n" -> "partly-cloudy-night"
+            "03d", "03n", "04d", "04n" -> "cloudy"
+            "09d", "09n", "10d", "10n" -> "rain"
+            "11d", "11n" -> "thunderstorm"
+            "13d", "13n" -> "snow"
+            "50d", "50n" -> "fog"
+            else -> "cloudy"
+        }
+        fun weatherIconOf(obj: JSONObject?): String =
+            owmIcon(obj?.optJSONArray("weather")?.optJSONObject(0)?.optString("icon").orEmpty())
+        fun precipOf(obj: JSONObject?): Double? {
+            val rain = obj?.optJSONObject("rain")?.optD("1h")
+            val snow = obj?.optJSONObject("snow")?.optD("1h")
+            if (rain == null && snow == null) return null
+            return (rain ?: 0.0) + (snow ?: 0.0)
+        }
+
+        val icon = weatherIconOf(current)
+        val currently = linkedMapOf<String, String>()
+        fun putNum(key: String, value: Double?) {
+            if (value != null) currently[key] = value.toString()
+        }
+        putNum("temperature", tempConv(current.optD("temp")))
+        putNum("apparentTemperature", tempConv(current.optD("feels_like")))
+        current.optD("humidity")?.let { currently["humidity"] = (it / 100.0).toString() }
+        putNum("windSpeed", windConv(current.optD("wind_speed")))
+        putNum("windGust", windConv(current.optD("wind_gust")))
+        putNum("windBearing", current.optD("wind_deg"))
+        putNum("dewPoint", tempConv(current.optD("dew_point")))
+        putNum("pressure", current.optD("pressure"))
+        putNum("visibility", visConv(current.optD("visibility")))
+        current.optD("clouds")?.let { currently["cloudCover"] = (it / 100.0).toString() }
+        putNum("uvIndex", current.optD("uvi"))
+        putNum("precipIntensity", precipConv(precipOf(current)))
+        currently["icon"] = icon
+        currently["summary"] = iconLabel(icon)
+
+        val hourly = mutableListOf<HourEntry>()
+        val hourlyArr = root.optJSONArray("hourly")
+        if (hourlyArr != null) {
+            for (i in 0 until minOf(hourlyArr.length(), 48)) {
+                val item = hourlyArr.optJSONObject(i) ?: continue
+                val entryIcon = weatherIconOf(item)
+                hourly += HourEntry(
+                    epoch = item.optLong("dt"),
+                    icon = entryIcon,
+                    temperature = tempConv(item.optD("temp")),
+                    precipProbability = item.optD("pop"),
+                    windSpeed = windConv(item.optD("wind_speed")),
+                    summary = iconLabel(entryIcon),
+                    apparentTemperature = tempConv(item.optD("feels_like")),
+                    dewPoint = tempConv(item.optD("dew_point")),
+                    humidity = item.optD("humidity")?.let { it / 100.0 },
+                    uvIndex = item.optD("uvi"),
+                    precipIntensity = precipConv(precipOf(item)),
+                    precipAccumulation = null,
+                    windGust = windConv(item.optD("wind_gust")),
+                    cloudCover = item.optD("clouds")?.let { it / 100.0 },
+                    pressure = item.optD("pressure")
+                )
+            }
+        }
+
+        val daily = mutableListOf<DayEntry>()
+        val dailyArr = root.optJSONArray("daily")
+        if (dailyArr != null) {
+            for (i in 0 until dailyArr.length()) {
+                val item = dailyArr.optJSONObject(i) ?: continue
+                val tempObj = item.optJSONObject("temp")
+                val feelsObj = item.optJSONObject("feels_like")
+                val rainAmt = item.optD("rain")
+                val snowAmt = item.optD("snow")
+                daily += DayEntry(
+                    epoch = item.optLong("dt"),
+                    icon = weatherIconOf(item),
+                    tempHigh = tempConv(tempObj?.optD("max")),
+                    tempLow = tempConv(tempObj?.optD("min")),
+                    precipProbability = item.optD("pop"),
+                    windSpeed = windConv(item.optD("wind_speed")),
+                    sunriseEpoch = item.optLong("sunrise"),
+                    sunsetEpoch = item.optLong("sunset"),
+                    apparentHigh = tempConv(feelsObj?.optD("day")),
+                    apparentLow = null,
+                    precipAccumulation = precipConv(if (rainAmt == null && snowAmt == null) null else (rainAmt ?: 0.0) + (snowAmt ?: 0.0)),
+                    windGust = null,
+                    uvIndex = item.optD("uvi"),
+                    humidity = item.optD("humidity")?.let { it / 100.0 }
+                )
+            }
+        }
+
+        val alerts = mutableListOf<WeatherAlert>()
+        val alertsArr = root.optJSONArray("alerts")
+        if (alertsArr != null) {
+            for (i in 0 until alertsArr.length()) {
+                val item = alertsArr.optJSONObject(i) ?: continue
+                val event = item.optString("event")
+                alerts += WeatherAlert(
+                    title = event,
+                    severity = if (event.contains("Warning", ignoreCase = true)) "Severe" else "Minor",
+                    startEpoch = item.optLong("start"),
+                    endEpoch = item.optLong("end"),
+                    description = item.optString("description"),
+                    areas = item.optString("sender_name")
+                )
+            }
+        }
+
+        // Synthesized minutely for the next hour by interpolating hourly precip.
+        fun lerp(a: Double?, b: Double?, frac: Double): Double? = when {
+            a != null && b != null -> a + (b - a) * frac
+            a != null -> a
+            else -> b
+        }
+        val minutely = mutableListOf<MinuteEntry>()
+        val nowSec = System.currentTimeMillis() / 1000
+        val baseIdx = hourly.indexOfFirst { it.epoch > nowSec - 3600 }
+        if (baseIdx >= 0 && hourly.size > 1) {
+            val base = hourly[baseIdx]
+            val next = hourly.getOrNull(baseIdx + 1)
+            for (m in 0..60) {
+                val frac = m / 60.0
+                minutely += MinuteEntry(
+                    epoch = base.epoch + m * 60L,
+                    precipIntensity = lerp(base.precipIntensity, next?.precipIntensity, frac),
+                    precipProbability = lerp(base.precipProbability, next?.precipProbability, frac),
+                    precipType = null
+                )
+            }
+        }
+
+        return WeatherData(
+            currently = currently,
+            hourly = hourly,
+            daily = daily,
+            alerts = alerts,
+            latitude = root.optDouble("lat"),
+            longitude = root.optDouble("lon"),
+            minutely = minutely
+        )
     }
 
     private fun parseOpenMeteo(root: JSONObject): WeatherData {
@@ -653,23 +820,27 @@ class WeatherRepository(context: Context) {
     private val _state = MutableStateFlow(
         WeatherApi.loadCache(appContext)?.let { (raw, at) ->
             runCatching {
-                WeatherUiState(data = WeatherApi.parse(raw), fetchedAt = at.takeIf { it > 0 }, fromCache = true)
+                WeatherUiState(data = WeatherApi.parse(raw, units()), fetchedAt = at.takeIf { it > 0 }, fromCache = true)
             }.getOrDefault(WeatherUiState())
         } ?: WeatherUiState()
     )
     val state: StateFlow<WeatherUiState> = _state
 
     fun apiKey(): String = securePrefs.getString("api_key", "") ?: ""
+    fun owmKey(): String = securePrefs.getString("owm_key", "") ?: ""
     fun latitude(): String = securePrefs.getString("latitude", "") ?: ""
     fun longitude(): String = securePrefs.getString("longitude", "") ?: ""
     fun units(): String = securePrefs.getString("units", "si") ?: "si"
     fun provider(): String = securePrefs.getString("provider", "pirate") ?: "pirate"
 
-    /** Effective provider: Pirate only when a key is saved; otherwise Open-Meteo (no key needed). */
-    fun effectiveProvider(): String =
-        if (provider() == "pirate" && apiKey().isBlank()) "openmeteo" else provider()
+    /** Effective provider: keyed providers only when their key is saved; otherwise Open-Meteo (no key needed). */
+    fun effectiveProvider(): String = when {
+        provider() == "pirate" && apiKey().isBlank() -> "openmeteo"
+        provider() == "openweather" && owmKey().isBlank() -> "openmeteo"
+        else -> provider()
+    }
 
-    fun saveSettings(apiKey: String, latitude: String, longitude: String, units: String, provider: String = provider()) {
+    fun saveSettings(apiKey: String, latitude: String, longitude: String, units: String, provider: String = provider(), owmKey: String? = null) {
         securePrefs.edit()
             .putString("api_key", apiKey.trim())
             .putString("latitude", latitude.trim())
@@ -677,6 +848,9 @@ class WeatherRepository(context: Context) {
             .putString("units", units)
             .putString("provider", provider)
             .apply()
+        if (owmKey != null) {
+            securePrefs.edit().putString("owm_key", owmKey.trim()).apply()
+        }
     }
 
     /** Coordinates to fetch for, honouring the follow-my-location preference. */
@@ -705,17 +879,20 @@ class WeatherRepository(context: Context) {
         val key = apiKey()
         val (lat, lon) = resolveCoordinates()
         val provider = effectiveProvider()
-        if ((provider == "pirate" && key.isBlank()) || lat.isBlank() || lon.isBlank()) {
+        if ((provider == "pirate" && key.isBlank()) || (provider == "openweather" && owmKey().isBlank()) || lat.isBlank() || lon.isBlank()) {
             _state.value = _state.value.copy(
-                error = if (provider == "pirate") "Add your Pirate Weather API key and location in Settings."
-                else "Add coordinates in Settings."
+                error = when (provider) {
+                    "pirate" -> "Add your Pirate Weather API key and location in Settings."
+                    "openweather" -> "Add your OpenWeatherMap API key and location in Settings."
+                    else -> "Add coordinates in Settings."
+                }
             )
             return
         }
         _state.value = _state.value.copy(loading = true, error = null)
         try {
-            val raw = withContext(Dispatchers.IO) { WeatherApi.fetchRaw(key, lat, lon, units(), provider) }
-            val data = withContext(Dispatchers.IO) { WeatherApi.parse(raw) }
+            val raw = withContext(Dispatchers.IO) { WeatherApi.fetchRaw(key, lat, lon, units(), provider, owmKey()) }
+            val data = withContext(Dispatchers.IO) { WeatherApi.parse(raw, units()) }
             WeatherApi.saveCache(appContext, raw)
             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(appContext)
             val aqi = withContext(Dispatchers.IO) {
@@ -737,12 +914,12 @@ class WeatherRepository(context: Context) {
             // Open-Meteo fetch when primary is Pirate; Pirate only if key saved).
             val alt = withContext(Dispatchers.IO) {
                 runCatching {
-                    val altProvider = if (provider == "pirate") "openmeteo" else "pirate"
+                    val altProvider = if (provider == "pirate" || provider == "openweather") "openmeteo" else "pirate"
                     if (altProvider == "pirate" && key.isBlank()) {
                         null
                     } else {
-                        val altRaw = WeatherApi.fetchRaw(key, lat, lon, units(), altProvider)
-                        val altTemp = WeatherApi.parse(altRaw).currently["temperature"]?.toDoubleOrNull()
+                        val altRaw = WeatherApi.fetchRaw(key, lat, lon, units(), altProvider, owmKey())
+                        val altTemp = WeatherApi.parse(altRaw, units()).currently["temperature"]?.toDoubleOrNull()
                         val label = if (altProvider == "pirate") "Pirate" else "Open-Meteo"
                         altTemp?.let { it to label }
                     }

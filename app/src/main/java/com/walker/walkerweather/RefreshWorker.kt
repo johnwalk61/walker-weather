@@ -215,11 +215,16 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             val lon = securePrefs.getString("longitude", "") ?: ""
             val units = securePrefs.getString("units", "si") ?: "si"
             val storedProvider = securePrefs.getString("provider", "pirate") ?: "pirate"
-            val provider = if (storedProvider == "pirate" && apiKey.isBlank()) "openmeteo" else storedProvider
-            if ((provider == "pirate" && apiKey.isBlank()) || lat.isBlank() || lon.isBlank()) return@withContext Result.success()
+            val owmKey = securePrefs.getString("owm_key", "") ?: ""
+            val provider = when {
+                storedProvider == "pirate" && apiKey.isBlank() -> "openmeteo"
+                storedProvider == "openweather" && owmKey.isBlank() -> "openmeteo"
+                else -> storedProvider
+            }
+            if ((provider == "pirate" && apiKey.isBlank()) || (provider == "openweather" && owmKey.isBlank()) || lat.isBlank() || lon.isBlank()) return@withContext Result.success()
 
-            val raw = WeatherApi.fetchRaw(apiKey, lat, lon, units, provider)
-            val data = WeatherApi.parse(raw)
+            val raw = WeatherApi.fetchRaw(apiKey, lat, lon, units, provider, owmKey)
+            val data = WeatherApi.parse(raw, units)
             WeatherApi.saveCache(ctx, raw)
             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(ctx)
             if (AutoRefresh.persistentEnabled(ctx)) {

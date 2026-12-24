@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,8 +58,11 @@ import kotlin.math.tan
 
 data class RadarFrame(val timeMillis: Long, val tiles: List<String>)
 
-/** RainViewer radar (free tier zoom 7): last 6 past frames plus nowcast, 3x3 tile grid. */
-private suspend fun fetchRadarFrames(latitude: Double, longitude: Double): List<RadarFrame> =
+/** RainViewer layers (free tier zoom 7): radar = last 6 past frames plus
+ *  nowcast; satellite = infrared frames when the free feed provides them,
+ *  otherwise a static EOX Sentinel-2 cloudless basemap (single frame).
+ *  Tiles are a 3x3 grid around the location. */
+private suspend fun fetchRadarFrames(latitude: Double, longitude: Double, satellite: Boolean = false): List<RadarFrame> =
     withContext(Dispatchers.IO) {
         val zoom = 7
         val n = 1 shl zoom
@@ -72,7 +76,6 @@ private suspend fun fetchRadarFrames(latitude: Double, longitude: Double): List<
             ?: throw IOException("RainViewer unavailable")
         val root = JSONObject(text)
         val host = root.optString("host").ifBlank { "https://tilecache.rainviewer.com" }
-        val radar = root.optJSONObject("radar") ?: throw IOException("Bad RainViewer response")
 
         val rawFrames = mutableListOf<Pair<Long, String>>()
         fun collect(array: org.json.JSONArray?, last: Int) {
@@ -84,16 +87,33 @@ private suspend fun fetchRadarFrames(latitude: Double, longitude: Double): List<
                 if (path.isNotBlank()) rawFrames += (frame.optLong("time") * 1000L) to (host + path)
             }
         }
-        collect(radar.optJSONArray("past"), 6)
-        collect(radar.optJSONArray("nowcast"), 3)
-        if (rawFrames.isEmpty()) throw IOException("No radar frames available")
+        if (satellite) {
+            collect(root.optJSONObject("satellite")?.optJSONArray("infrared"), 8)
+            if (rawFrames.isEmpty()) {
+                // Free RainViewer feed often carries no satellite frames:
+                // fall back to EOX Sentinel-2 cloudless (static basemap).
+                val tiles = mutableListOf<String>()
+                for (dy in -1..1) for (dx in -1..1) {
+                    val tx = Math.floorMod(tileX + dx, n)
+                    val ty = (tileY + dy).coerceIn(0, n - 1)
+                    tiles += "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/$zoom/$ty/$tx.jpg"
+                }
+                return@withContext listOf(RadarFrame(System.currentTimeMillis(), tiles))
+            }
+        } else {
+            val radar = root.optJSONObject("radar") ?: throw IOException("Bad RainViewer response")
+            collect(radar.optJSONArray("past"), 6)
+            collect(radar.optJSONArray("nowcast"), 3)
+            if (rawFrames.isEmpty()) throw IOException("No radar frames available")
+        }
 
+        val tileSuffix = if (satellite) "0/0/0.png" else "2/1_1.png"
         rawFrames.map { (timeMillis, base) ->
             val tiles = mutableListOf<String>()
             for (dy in -1..1) for (dx in -1..1) {
                 val tx = Math.floorMod(tileX + dx, n)
                 val ty = (tileY + dy).coerceIn(0, n - 1)
-                tiles += "$base/512/$zoom/$tx/$ty/2/1_1.png"
+                tiles += "$base/512/$zoom/$tx/$ty/$tileSuffix"
             }
             RadarFrame(timeMillis, tiles)
         }.sortedBy { it.timeMillis }
@@ -125,11 +145,15 @@ fun RadarCard(latitude: Double, longitude: Double, modifier: Modifier = Modifier
     var error by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(true) }
     var frameIndex by remember { mutableIntStateOf(0) }
+    var layer by remember { mutableStateOf("rain") }
     val bitmapCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
-    LaunchedEffect(latitude, longitude) {
+    LaunchedEffect(latitude, longitude, layer) {
+        error = null
+        frames = emptyList()
+        frameIndex = 0
         try {
-            frames = fetchRadarFrames(latitude, longitude)
+            frames = fetchRadarFrames(latitude, longitude, satellite = layer == "satellite")
             frameIndex = 0
         } catch (e: Exception) {
             error = e.message ?: "Radar unavailable"
@@ -158,6 +182,10 @@ fun RadarCard(latitude: Double, longitude: Double, modifier: Modifier = Modifier
                         Text(if (playing) "⏸ Pause" else "▶ Play")
                     }
                 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selected = layer == "rain", onClick = { layer = "rain" }, label = { Text("🌧 Rain") })
+                FilterChip(selected = layer == "satellite", onClick = { layer = "satellite" }, label = { Text("🛰 Satellite") })
             }
             when {
                 frames.isEmpty() && error != null -> Text(
@@ -225,7 +253,7 @@ fun RadarCard(latitude: Double, longitude: Double, modifier: Modifier = Modifier
                         }
                     }
                     Text(
-                        "Radar: RainViewer",
+                        if (layer == "satellite") "Satellite: RainViewer infrared / EOX Sentinel-2" else "Radar: RainViewer",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

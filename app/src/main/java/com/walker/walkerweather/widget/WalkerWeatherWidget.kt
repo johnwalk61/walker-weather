@@ -72,31 +72,37 @@ class WalkerWeatherWidget : GlanceAppWidget() {
         val placeName = glancePrefs[WidgetPlaceNameKey]
         val placeLat = glancePrefs[WidgetPlaceLatitudeKey]?.toDoubleOrNull()
         val placeLon = glancePrefs[WidgetPlaceLongitudeKey]?.toDoubleOrNull()
+        val securePrefs = EncryptedSharedPreferences.create(
+            "walker_weather_secure",
+            MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
+            context,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+        val widgetUnits = securePrefs.getString("units", "si") ?: "si"
+        val widgetOwmKey = securePrefs.getString("owm_key", "") ?: ""
         val cachedData = WeatherApi.loadCache(context)?.first?.let { raw ->
-            runCatching { WeatherApi.parse(raw) }.getOrNull()
+            runCatching { WeatherApi.parse(raw, widgetUnits) }.getOrNull()
         }
         val data = if (placeLat != null && placeLon != null) {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val securePrefs = EncryptedSharedPreferences.create(
-                        "walker_weather_secure",
-                        MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
-                        context,
-                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                    )
                     val apiKey = securePrefs.getString("api_key", "") ?: ""
-                    val units = securePrefs.getString("units", "si") ?: "si"
                     val storedProvider = securePrefs.getString("provider", "pirate") ?: "pirate"
-                    val provider = if (storedProvider == "pirate" && apiKey.isBlank()) "openmeteo" else storedProvider
+                    val provider = when {
+                        storedProvider == "pirate" && apiKey.isBlank() -> "openmeteo"
+                        storedProvider == "openweather" && widgetOwmKey.isBlank() -> "openmeteo"
+                        else -> storedProvider
+                    }
                     val raw = WeatherApi.fetchRaw(
                         apiKey,
                         "%.5f".format(java.util.Locale.ROOT, placeLat),
                         "%.5f".format(java.util.Locale.ROOT, placeLon),
-                        units,
-                        provider
+                        widgetUnits,
+                        provider,
+                        widgetOwmKey
                     )
-                    WeatherApi.parse(raw)
+                    WeatherApi.parse(raw, widgetUnits)
                 }.getOrNull()
             } ?: cachedData
         } else {
@@ -387,6 +393,118 @@ class WalkerWeatherWidget : GlanceAppWidget() {
             WalkerWeatherWidget().updateAll(context)
         }
     }
+}
+
+/** Compact lock-screen widget: current temp/condition, today's H/L and next
+ *  precip chance. Uses the same per-instance place configuration as the
+ *  home-screen widget. */
+class WalkerWeatherLockscreenWidget : GlanceAppWidget() {
+    override val sizeMode = androidx.glance.appwidget.SizeMode.Single
+
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val glancePrefs = getAppWidgetState<Preferences>(context, id)
+        val placeName = glancePrefs[WidgetPlaceNameKey]
+        val placeLat = glancePrefs[WidgetPlaceLatitudeKey]?.toDoubleOrNull()
+        val placeLon = glancePrefs[WidgetPlaceLongitudeKey]?.toDoubleOrNull()
+        val securePrefs = EncryptedSharedPreferences.create(
+            "walker_weather_secure",
+            MasterKeys.getOrCreate(MasterKeys.AES256_GCM_SPEC),
+            context,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+        val widgetUnits = securePrefs.getString("units", "si") ?: "si"
+        val widgetOwmKey = securePrefs.getString("owm_key", "") ?: ""
+        val cachedData = WeatherApi.loadCache(context)?.first?.let { raw ->
+            runCatching { WeatherApi.parse(raw, widgetUnits) }.getOrNull()
+        }
+        val data = if (placeLat != null && placeLon != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val apiKey = securePrefs.getString("api_key", "") ?: ""
+                    val storedProvider = securePrefs.getString("provider", "pirate") ?: "pirate"
+                    val provider = when {
+                        storedProvider == "pirate" && apiKey.isBlank() -> "openmeteo"
+                        storedProvider == "openweather" && widgetOwmKey.isBlank() -> "openmeteo"
+                        else -> storedProvider
+                    }
+                    val raw = WeatherApi.fetchRaw(
+                        apiKey,
+                        "%.5f".format(java.util.Locale.ROOT, placeLat),
+                        "%.5f".format(java.util.Locale.ROOT, placeLon),
+                        widgetUnits,
+                        provider,
+                        widgetOwmKey
+                    )
+                    WeatherApi.parse(raw, widgetUnits)
+                }.getOrNull()
+            } ?: cachedData
+        } else {
+            cachedData
+        }
+        val temp = data?.currently?.get("temperature")?.toDoubleOrNull()
+        val icon = data?.currently?.get("icon") ?: ""
+        val (emoji, label) = conditionDisplay(icon)
+        val today = data?.daily?.firstOrNull()
+        val nextPrecip = data?.hourly?.firstOrNull()?.precipProbability
+
+        provideContent {
+            GlanceTheme {
+                Box(
+                    GlanceModifier.fillMaxSize()
+                        .background(GlanceTheme.colors.surface)
+                        .padding(10.dp)
+                        .clickable(actionStartActivity<MainActivity>())
+                ) {
+                    if (data == null || temp == null) {
+                        Text(
+                            "Open Walker Weather to load",
+                            style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp)
+                        )
+                    } else {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(emoji, style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = 20.sp))
+                                Spacer(modifier = GlanceModifier.width(6.dp))
+                                Text(
+                                    "${temp.roundToInt()}°",
+                                    style = TextStyle(
+                                        color = GlanceTheme.colors.onSurface,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                Spacer(modifier = GlanceModifier.width(8.dp))
+                                Column {
+                                    Text(label, style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 12.sp))
+                                    Text(
+                                        "H ${today?.tempHigh?.roundToInt() ?: "—"}° L ${today?.tempLow?.roundToInt() ?: "—"}°",
+                                        style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 11.sp)
+                                    )
+                                }
+                            }
+                            val footerParts = mutableListOf<String>()
+                            if (!placeName.isNullOrBlank()) footerParts += placeName
+                            nextPrecip?.let { p ->
+                                val pct = if (p <= 1.0) p * 100 else p
+                                footerParts += "💧${pct.roundToInt()}%"
+                            }
+                            if (footerParts.isNotEmpty()) {
+                                Text(
+                                    footerParts.joinToString(" · "),
+                                    style = TextStyle(color = GlanceTheme.colors.onSurfaceVariant, fontSize = 10.sp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+class WalkerWeatherLockscreenReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = WalkerWeatherLockscreenWidget()
 }
 
 class WalkerWeatherWidgetReceiver : GlanceAppWidgetReceiver() {

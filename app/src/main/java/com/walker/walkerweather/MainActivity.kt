@@ -205,6 +205,7 @@ fun App(
 
     // Settings form state (loaded from prefs each time the dialog opens).
     var apiKeyInput by remember { mutableStateOf("") }
+    var owmKeyInput by remember { mutableStateOf("") }
     var latInput by remember { mutableStateOf("") }
     var lonInput by remember { mutableStateOf("") }
     var unitsInput by remember { mutableStateOf("si") }
@@ -228,6 +229,18 @@ fun App(
     var previewHourInput by remember { mutableIntStateOf(7) }
     var alertMinSevInput by remember { mutableStateOf("all") }
     var persistentOn by remember { mutableStateOf(false) }
+    var windUnitOverride by remember {
+        mutableStateOf(appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).getString("wind_unit_override", "") ?: "")
+    }
+    var pressureUnitOverride by remember {
+        mutableStateOf(appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).getString("pressure_unit_override", "") ?: "")
+    }
+    var precipUnitOverride by remember {
+        mutableStateOf(appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).getString("precip_unit_override", "") ?: "")
+    }
+    var windUnitInput by remember { mutableStateOf("") }
+    var pressureUnitInput by remember { mutableStateOf("") }
+    var precipUnitInput by remember { mutableStateOf("") }
     var followLocationPending by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
     var places by remember { mutableStateOf(loadPlaces(appContext)) }
@@ -282,6 +295,7 @@ fun App(
 
     fun openSettings() {
         apiKeyInput = repository.apiKey()
+        owmKeyInput = repository.owmKey()
         latInput = repository.latitude()
         lonInput = repository.longitude()
         unitsInput = repository.units()
@@ -301,6 +315,9 @@ fun App(
         previewHourInput = AutoRefresh.previewHour(appContext)
         alertMinSevInput = AutoRefresh.alertMinSeverity(appContext)
         persistentOn = AutoRefresh.persistentEnabled(appContext)
+        windUnitInput = windUnitOverride
+        pressureUnitInput = pressureUnitOverride
+        precipUnitInput = precipUnitOverride
         settingsError = ""
         pendingPlaceName = currentPlace
         placeSearchInput = ""
@@ -645,11 +662,11 @@ fun App(
                             DetailRow("Humidity", percentText(data.currently["humidity"]))
                             DetailRow(
                                 "Wind",
-                                "${formatNum(data.currently["windSpeed"])} $windUnit ${compass(data.currently["windBearing"]?.toDoubleOrNull())}".trim()
+                                windText(data.currently["windSpeed"], units, windUnitOverride, repository.effectiveProvider(), data.currently["windBearing"])
                             )
-                            DetailRow("Gusts", "${formatNum(data.currently["windGust"])} $windUnit")
+                            DetailRow("Gusts", windText(data.currently["windGust"], units, windUnitOverride, repository.effectiveProvider()))
                             DetailRow("Dew point", "${formatNum(data.currently["dewPoint"])}$tempUnit")
-                            DetailRow("Pressure", "${formatNum(data.currently["pressure"])} $pressureUnit")
+                            DetailRow("Pressure", pressureText(data.currently["pressure"], units, pressureUnitOverride, repository.effectiveProvider()))
                             DetailRow("UV index", formatNum(data.currently["uvIndex"], 0))
                             val uvPeak = data.hourly.filter { entry ->
                                 entry.uvIndex != null &&
@@ -743,11 +760,28 @@ fun App(
 
                     state.marine?.let { MarineCard(it, repository.units()) }
 
-                    TemperatureChartCard(data.hourly, repository.units(), chartSelectedIndex) { chartSelectedIndex = it }
+                    TemperatureChartCard(
+                        data.hourly,
+                        repository.units(),
+                        repository.effectiveProvider(),
+                        windUnitOverride,
+                        pressureUnitOverride,
+                        chartSelectedIndex
+                    ) { chartSelectedIndex = it }
 
                     MinutelyRainCard(data.minutely, repository.units())
 
                     TempHistoryCard(appContext)
+
+                    HourlyTableCard(
+                        data.hourly,
+                        repository.units(),
+                        repository.effectiveProvider(),
+                        windUnitOverride,
+                        pressureUnitOverride,
+                        precipUnitOverride,
+                        iconStyle
+                    )
 
                     SunArcCard(data.daily.firstOrNull(), data.latitude, data.longitude, data.hourly)
 
@@ -816,7 +850,7 @@ fun App(
                     }
 
                     Text(
-                        (if (repository.effectiveProvider() == "openmeteo") "Data: Open-Meteo" else "Data: Pirate Weather API") +
+                        (when (repository.effectiveProvider()) { "openmeteo" -> "Data: Open-Meteo"; "openweather" -> "Data: OpenWeatherMap"; else -> "Data: Pirate Weather API" }) +
                             (state.fetchedAt?.let { " · updated ${formatClock(it)}" } ?: ""),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -838,8 +872,8 @@ fun App(
                     DetailRow("Temperature", "${formatNum(hour.temperature?.toString())}°")
                     hour.apparentTemperature?.let { DetailRow("Feels like", "${formatNum(it.toString())}°") }
                     DetailRow("Precip chance", percentText(hour.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: ""))
-                    hour.precipIntensity?.let { DetailRow("Precip rate", "${formatNum(it.toString())} ${if (repository.units() == "us") "in/h" else "mm/h"}") }
-                    hour.precipAccumulation?.let { DetailRow("Precip amount", "${formatNum(it.toString())} ${if (repository.units() == "us") "in" else "mm"}") }
+                    hour.precipIntensity?.let { DetailRow("Precip rate", precipRateText(it, repository.units(), precipUnitOverride)) }
+                    hour.precipAccumulation?.let { DetailRow("Precip amount", precipAmountText(it, repository.units(), precipUnitOverride)) }
                     hour.humidity?.let { DetailRow("Humidity", percentText(it.toString())) }
                     hour.uvIndex?.let { DetailRow("UV index", formatNum(it.toString(), 0)) }
                     hour.dewPoint?.let { DetailRow("Dew point", "${formatNum(it.toString())}°") }
@@ -991,7 +1025,7 @@ fun App(
                     )
                     Text("Forecast provider", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("pirate" to "Pirate Weather", "openmeteo" to "Open-Meteo (no key)").forEach { (value, label) ->
+                        listOf("pirate" to "Pirate Weather", "openmeteo" to "Open-Meteo (no key)", "openweather" to "OpenWeatherMap").forEach { (value, label) ->
                             FilterChip(selected = providerInput == value, onClick = { providerInput = value }, label = { Text(label) })
                         }
                     }
@@ -1004,6 +1038,27 @@ fun App(
                     } else if (providerInput == "openmeteo") {
                         Text(
                             "Open-Meteo needs no API key. Weather alerts are Pirate-only.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (providerInput == "openweather" && owmKeyInput.isBlank()) {
+                        Text(
+                            "No OpenWeatherMap key saved — Open-Meteo will be used until you add one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                    if (providerInput == "openweather") {
+                        OutlinedTextField(
+                            owmKeyInput, { owmKeyInput = it },
+                            label = { Text("OpenWeatherMap API key") },
+                            placeholder = { Text("OneCall 3.0 key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+                        Text(
+                            "Get a key at openweathermap.org (OneCall 3.0) — stored only on this device (encrypted). Alerts included.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1120,6 +1175,24 @@ fun App(
                             FilterChip(selected = unitsInput == value, onClick = { unitsInput = value }, label = { Text(label) })
                         }
                     }
+                    Text("Wind unit", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to "Auto", "kmh" to "km/h", "mph" to "mph", "ms" to "m/s").forEach { (value, label) ->
+                            FilterChip(selected = windUnitInput == value, onClick = { windUnitInput = value }, label = { Text(label) })
+                        }
+                    }
+                    Text("Pressure unit", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to "Auto", "hpa" to "hPa", "inhg" to "inHg", "kpa" to "kPa").forEach { (value, label) ->
+                            FilterChip(selected = pressureUnitInput == value, onClick = { pressureUnitInput = value }, label = { Text(label) })
+                        }
+                    }
+                    Text("Precipitation unit", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to "Auto", "mm" to "mm", "in" to "in").forEach { (value, label) ->
+                            FilterChip(selected = precipUnitInput == value, onClick = { precipUnitInput = value }, label = { Text(label) })
+                        }
+                    }
                     Text("Auto-refresh", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0 to "Off", 15 to "15 min", 30 to "30 min", 60 to "1h").forEach { (value, label) ->
@@ -1130,7 +1203,7 @@ fun App(
                         Column(Modifier.weight(1f)) {
                             Text("Alert notifications", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                if (providerInput == "openmeteo") "Alerts are not available from Open-Meteo" else "New Pirate Weather alerts (needs an auto-refresh interval above)",
+                                if (providerInput == "openmeteo") "Alerts are not available from Open-Meteo" else "New weather alerts (needs an auto-refresh interval above)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1244,7 +1317,7 @@ fun App(
                         lat == null || lat !in -90.0..90.0 -> settingsError = "Latitude must be between -90 and 90."
                         lon == null || lon !in -180.0..180.0 -> settingsError = "Longitude must be between -180 and 180."
                         else -> {
-                            repository.saveSettings(apiKeyInput, latInput, lonInput, unitsInput, providerInput)
+                            repository.saveSettings(apiKeyInput, latInput, lonInput, unitsInput, providerInput, owmKeyInput)
                             setCurrentPlace(appContext, pendingPlaceName)
                             currentPlace = pendingPlaceName
                             AutoRefresh.setInterval(appContext, intervalInput)
@@ -1259,10 +1332,16 @@ fun App(
                             AutoRefresh.setPersistentEnabled(appContext, persistentOn)
                             if (!persistentOn) PersistentWeatherNotification.clear(appContext)
                             iconStyle = iconStyleInput
+                            windUnitOverride = windUnitInput
+                            pressureUnitOverride = pressureUnitInput
+                            precipUnitOverride = precipUnitInput
                             appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
                                 .putString("weather_icon_style", iconStyleInput)
                                 .putString("widget_background", widgetBgInput)
-                                .putString("widget_forecast_strip", widgetStripInput).apply()
+                                .putString("widget_forecast_strip", widgetStripInput)
+                                .putString("wind_unit_override", windUnitInput)
+                                .putString("pressure_unit_override", pressureUnitInput)
+                                .putString("precip_unit_override", precipUnitInput).apply()
                             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(appContext)
                             settingsOpen = false
                             scope.launch { repository.refresh() }
@@ -1738,19 +1817,65 @@ private fun TempHistoryCard(context: Context) {
     }
 }
 
+/** Breezy-style synchronized hourly table: one scrolling row of columns,
+ *  each hour showing temp/feels/precip/wind/gust/humidity/UV/dewpoint. */
+@Composable
+private fun HourlyTableCard(
+    hourly: List<HourEntry>,
+    units: String,
+    provider: String,
+    windOverride: String,
+    pressureOverride: String,
+    precipOverride: String,
+    iconStyle: String
+) {
+    if (hourly.size < 3) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Hourly table · next 24h", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(hourly.take(24)) { hour ->
+                    Card(Modifier.width(88.dp)) {
+                        Column(
+                            Modifier.padding(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(epochTime(hour.epoch, "h a"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                            WeatherGlyph(icon = hour.icon, style = iconStyle, size = 22.dp)
+                            Text("${hour.temperature?.roundToInt() ?: "—"}°", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            Text("Feels ${hour.apparentTemperature?.roundToInt() ?: "—"}°", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            val pct = hour.precipProbability?.let { if (it <= 1.0) (it * 100).roundToInt() else it.roundToInt() }
+                            Text("💧${pct ?: "—"}%", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text("💨${windText(hour.windSpeed?.toString(), units, windOverride, provider)}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text("Gust ${windText(hour.windGust?.toString(), units, windOverride, provider)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Text("Humidity ${percentText(hour.humidity?.toString())}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text("UV ${hour.uvIndex?.roundToInt() ?: "—"}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text("Dew ${hour.dewPoint?.roundToInt() ?: "—"}°", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun TemperatureChartCard(
     hourly: List<HourEntry>,
     units: String,
+    provider: String,
+    windOverride: String,
+    pressureOverride: String,
     selectedIndex: Int,
     onSelectedIndexChange: (Int) -> Unit
 ) {
     var metric by remember { mutableStateOf("temp") }
     fun metricValue(entry: HourEntry): Double? = when (metric) {
         "feels" -> entry.apparentTemperature ?: entry.temperature
-        "wind" -> entry.windSpeed
-        "pressure" -> entry.pressure
+        "wind" -> entry.windSpeed?.let { convertWind(it, units, windOverride, provider).first }
+        "pressure" -> entry.pressure?.let { convertPressure(it, units, pressureOverride, provider).first }
         else -> entry.temperature
     }
     val points = hourly.take(24).mapNotNull { entry -> metricValue(entry)?.let { entry.epoch to it } }
@@ -1825,8 +1950,8 @@ private fun TemperatureChartCard(
                     val precip = hourly.firstOrNull { it.epoch == epoch }?.precipProbability
                         ?.let { if (it <= 1.0) (it * 100).roundToInt() else it.roundToInt() }
                     val valueText = when (metric) {
-                        "wind" -> "${value.roundToInt()} ${if (units == "us" || units == "uk2") "mph" else if (units == "ca") "km/h" else "m/s"}"
-                        "pressure" -> "${value.roundToInt()} hPa"
+                        "wind" -> "${value.roundToInt()} ${windLabelFor(units, windOverride, provider)}"
+                        "pressure" -> "${value.roundToInt()} ${pressureLabelFor(pressureOverride)}"
                         else -> "${value.roundToInt()}°"
                     }
                     "${epochTime(epoch, "h a")} · $valueText" + (precip?.let { " · 💧$it%" } ?: "")
@@ -2272,6 +2397,92 @@ private fun windUnitFor(units: String): String = when (units) {
     else -> "m/s"
 }
 
+/** Per-element display-unit overrides (Settings). Values arriving from the
+ *  APIs are in the preset's canonical units: wind mph for us/uk2 else km/h
+ *  (si-labelled fetch values are treated as km/h per Pirate/OWM conventions
+ *  here — see windText), pressure hPa (kPa for ca), precip mm (in for us). */
+private fun windCanonicalUnit(preset: String, provider: String): String = when {
+    preset == "us" || preset == "uk2" -> "mph"
+    preset == "ca" -> "kmh"
+    provider == "pirate" -> "kmh" // Pirate SI windSpeed is km/h
+    else -> "ms" // Open-Meteo / OpenWeatherMap SI wind is m/s
+}
+
+private fun convertWind(value: Double, preset: String, override: String, provider: String = ""): Pair<Double, String> {
+    val baseUnit = windCanonicalUnit(preset, provider)
+    val target = override.ifBlank { baseUnit }
+    val kmh = when (baseUnit) {
+        "mph" -> value * 1.609344
+        "ms" -> value * 3.6
+        else -> value
+    }
+    val converted = when (target) {
+        "mph" -> kmh / 1.609344
+        "ms" -> kmh / 3.6
+        else -> kmh
+    }
+    val label = when (target) {
+        "mph" -> "mph"
+        "ms" -> "m/s"
+        else -> "km/h"
+    }
+    return converted to label
+}
+
+private fun windLabelFor(preset: String, override: String, provider: String = ""): String =
+    convertWind(0.0, preset, override, provider).second
+
+private fun windText(raw: String?, preset: String, override: String, provider: String = "", bearingRaw: String? = null): String {
+    val v = raw?.toDoubleOrNull() ?: return "—"
+    val (converted, label) = convertWind(v, preset, override, provider)
+    val compassText = bearingRaw?.toDoubleOrNull()?.let { compass(it) }.orEmpty()
+    return "${formatNum(converted.toString())} $label $compassText".trim()
+}
+
+private fun convertPressure(value: Double, preset: String, override: String, provider: String = ""): Pair<Double, String> {
+    val hpa = if (preset == "ca" && provider == "pirate") value * 10.0 else value
+    val converted = when (override) {
+        "inhg" -> hpa / 33.8639
+        "kpa" -> hpa / 10.0
+        else -> hpa
+    }
+    val label = when (override) {
+        "inhg" -> "inHg"
+        "kpa" -> "kPa"
+        else -> "hPa"
+    }
+    return converted to label
+}
+
+private fun pressureLabelFor(override: String): String =
+    convertPressure(0.0, "si", override).second
+
+private fun pressureText(raw: String?, preset: String, override: String, provider: String = ""): String {
+    val v = raw?.toDoubleOrNull() ?: return "—"
+    val (converted, label) = convertPressure(v, preset, override, provider)
+    return "${formatNum(converted.toString())} $label"
+}
+
+private fun convertPrecip(value: Double, preset: String, override: String): Pair<Double, String> {
+    val baseUnit = if (preset == "us") "in" else "mm"
+    val target = override.ifBlank { baseUnit }
+    val mm = if (baseUnit == "in") value * 25.4 else value
+    val converted = if (target == "in") mm / 25.4 else mm
+    return converted to target
+}
+
+private fun precipAmountText(value: Double?, preset: String, override: String): String {
+    val v = value ?: return "—"
+    val (converted, label) = convertPrecip(v, preset, override)
+    return "${formatNum(converted.toString(), 2)} $label"
+}
+
+private fun precipRateText(value: Double?, preset: String, override: String): String {
+    val v = value ?: return "—"
+    val (converted, label) = convertPrecip(v, preset, override)
+    return "${formatNum(converted.toString(), 2)} $label/h"
+}
+
 /** Apparent solar altitude (degrees) at an epoch for lat/lon (low-precision
  *  geocentric sun position, same algorithm family as moonRiseSet below). */
 private fun sunAltitudeAt(epoch: Long, latitude: Double, longitude: Double): Double {
@@ -2558,7 +2769,13 @@ class ConfigureWidgetActivity : ComponentActivity() {
                     prefs[WidgetPlaceLatitudeKey] = latitude.toString()
                     prefs[WidgetPlaceLongitudeKey] = longitude.toString()
                 }
-                com.walker.walkerweather.widget.WalkerWeatherWidget().update(this@ConfigureWidgetActivity, glanceId)
+                val providerClass = AppWidgetManager.getInstance(this@ConfigureWidgetActivity)
+                    .getAppWidgetInfo(appWidgetId)?.provider?.className
+                val widget: androidx.glance.appwidget.GlanceAppWidget = runCatching {
+                    Class.forName(providerClass ?: "").getDeclaredConstructor().newInstance()
+                        as androidx.glance.appwidget.GlanceAppWidget
+                }.getOrDefault(com.walker.walkerweather.widget.WalkerWeatherWidget())
+                widget.update(this@ConfigureWidgetActivity, glanceId)
             }
             setResult(
                 RESULT_OK,
