@@ -227,6 +227,7 @@ fun App(
     var rainOn by remember { mutableStateOf(true) }
     var previewHourInput by remember { mutableIntStateOf(7) }
     var alertMinSevInput by remember { mutableStateOf("all") }
+    var persistentOn by remember { mutableStateOf(false) }
     var followLocationPending by remember { mutableStateOf(false) }
     var settingsError by remember { mutableStateOf("") }
     var places by remember { mutableStateOf(loadPlaces(appContext)) }
@@ -299,6 +300,7 @@ fun App(
         rainOn = AutoRefresh.rainNotificationsEnabled(appContext)
         previewHourInput = AutoRefresh.previewHour(appContext)
         alertMinSevInput = AutoRefresh.alertMinSeverity(appContext)
+        persistentOn = AutoRefresh.persistentEnabled(appContext)
         settingsError = ""
         pendingPlaceName = currentPlace
         placeSearchInput = ""
@@ -649,6 +651,11 @@ fun App(
                             DetailRow("Dew point", "${formatNum(data.currently["dewPoint"])}$tempUnit")
                             DetailRow("Pressure", "${formatNum(data.currently["pressure"])} $pressureUnit")
                             DetailRow("UV index", formatNum(data.currently["uvIndex"], 0))
+                            val uvPeak = data.hourly.filter { entry ->
+                                entry.uvIndex != null &&
+                                    Instant.ofEpochSecond(entry.epoch).atZone(ZoneId.systemDefault()).toLocalDate() == LocalDate.now()
+                            }.maxByOrNull { it.uvIndex ?: 0.0 }
+                            uvPeak?.let { DetailRow("UV peak", "${it.uvIndex!!.roundToInt()} at ${epochTime(it.epoch, "h:mm a")}") }
                             DetailRow("Visibility", "${formatNum(data.currently["visibility"])} $distUnit")
                             DetailRow("Cloud cover", percentText(data.currently["cloudCover"]))
                             DetailRow("Precip chance", percentText(data.currently["precipProbability"]))
@@ -736,13 +743,13 @@ fun App(
 
                     state.marine?.let { MarineCard(it, repository.units()) }
 
-                    TemperatureChartCard(data.hourly, chartSelectedIndex) { chartSelectedIndex = it }
+                    TemperatureChartCard(data.hourly, repository.units(), chartSelectedIndex) { chartSelectedIndex = it }
 
                     MinutelyRainCard(data.minutely, repository.units())
 
                     TempHistoryCard(appContext)
 
-                    SunArcCard(data.daily.firstOrNull())
+                    SunArcCard(data.daily.firstOrNull(), data.latitude, data.longitude, data.hourly)
 
                     ActivitiesCard(data.hourly, data.daily.firstOrNull(), repository.units())
 
@@ -853,6 +860,19 @@ fun App(
             text = {
                 Column {
                     DetailRow("High / Low", "${day.tempHigh?.let { formatNum(it.toString(), 0) } ?: "—"}° / ${day.tempLow?.let { formatNum(it.toString(), 0) } ?: "—"}°")
+                    DetailRow("Day", conditionDisplay(day.icon).second)
+                    val nightEntry = data?.hourly?.filter { entry ->
+                        Instant.ofEpochSecond(entry.epoch).atZone(ZoneId.systemDefault()).toLocalDate() ==
+                            Instant.ofEpochSecond(day.epoch).atZone(ZoneId.systemDefault()).toLocalDate()
+                    }?.minByOrNull { entry ->
+                        kotlin.math.abs(Instant.ofEpochSecond(entry.epoch).atZone(ZoneId.systemDefault()).hour - 23)
+                    }
+                    nightEntry?.let { entry ->
+                        DetailRow(
+                            "Night",
+                            "${conditionDisplay(entry.icon).second} · ${entry.temperature?.let { "${it.roundToInt()}°" } ?: "—"} at ${epochTime(entry.epoch, "h:mm a")}"
+                        )
+                    }
                     day.apparentHigh?.let { DetailRow("Feels high", "${formatNum(it.toString())}°") }
                     day.apparentLow?.let { DetailRow("Feels low", "${formatNum(it.toString())}°") }
                     DetailRow("Precip chance", percentText(day.precipProbability?.let { if (it <= 1.0) (it * 100).toString() else it.toString() } ?: ""))
@@ -863,8 +883,18 @@ fun App(
                     if (day.sunriseEpoch > 0) DetailRow("Sunrise", epochTime(day.sunriseEpoch, "h:mm a"))
                     if (day.sunsetEpoch > 0) DetailRow("Sunset", epochTime(day.sunsetEpoch, "h:mm a"))
                     if (day.sunriseEpoch > 0 && day.sunsetEpoch > day.sunriseEpoch) {
+                        val dayTwi = remember(day.epoch, data?.latitude, data?.longitude) {
+                            civilTwilight(
+                                Instant.ofEpochSecond(day.epoch).atZone(ZoneId.systemDefault()).toLocalDate(),
+                                data?.latitude ?: 0.0,
+                                data?.longitude ?: 0.0
+                            )
+                        }
                         DetailRow("Golden hour (evening)", epochRangeLabel(day.sunsetEpoch - 3600, day.sunsetEpoch))
-                        DetailRow("Blue hour (evening)", epochRangeLabel(day.sunsetEpoch, day.sunsetEpoch + 1800))
+                        DetailRow(
+                            "Blue hour (evening)",
+                            epochRangeLabel(day.sunsetEpoch, dayTwi.second ?: day.sunsetEpoch + 1800)
+                        )
                     }
                 }
             },
@@ -1145,6 +1175,7 @@ fun App(
                             }
                         }
                     }
+                    SettingsSwitchRow("Persistent notification", "Ongoing current-temp notification in the shade (needs auto-refresh on)", persistentOn) { persistentOn = it }
                     SettingsSwitchRow("Rain starting & stopping", "When rain is likely starting (3h) or ending soon (needs auto-refresh on)", rainOn) { on ->
                         rainOn = on
                         if (on && Build.VERSION.SDK_INT >= 33 &&
@@ -1225,6 +1256,8 @@ fun App(
                             AutoRefresh.setRainNotificationsEnabled(appContext, rainOn)
                             AutoRefresh.setPreviewHour(appContext, previewHourInput)
                             AutoRefresh.setAlertMinSeverity(appContext, alertMinSevInput)
+                            AutoRefresh.setPersistentEnabled(appContext, persistentOn)
+                            if (!persistentOn) PersistentWeatherNotification.clear(appContext)
                             iconStyle = iconStyleInput
                             appContext.getSharedPreferences("walker_weather_prefs", Context.MODE_PRIVATE).edit()
                                 .putString("weather_icon_style", iconStyleInput)
@@ -1393,6 +1426,15 @@ private fun aqiCategory(value: Int): String = when {
     else -> "Hazardous"
 }
 
+private fun aqiAdvice(value: Int): String = when {
+    value <= 50 -> "Air quality is satisfactory — a great time to be outdoors."
+    value <= 100 -> "Sensitive people should consider reducing prolonged outdoor exertion."
+    value <= 150 -> "Sensitive groups may experience health effects; the general public is less likely to be affected."
+    value <= 200 -> "Everyone may begin to experience health effects; sensitive groups should avoid prolonged outdoor exertion."
+    value <= 300 -> "Health alert: everyone should avoid outdoor exertion where possible."
+    else -> "Health warning of emergency conditions: avoid all outdoor exertion."
+}
+
 @Composable
 private fun AqiCard(aqi: AirQuality) {
     Card(Modifier.fillMaxWidth()) {
@@ -1429,6 +1471,7 @@ private fun AqiCard(aqi: AirQuality) {
                     aqiCategory(value) + (aqi.pm25?.let { " · PM2.5 ${it.roundToInt()} µg/m³" } ?: ""),
                     style = MaterialTheme.typography.bodyMedium
                 )
+                Text(aqiAdvice(value), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(
                     Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -1511,6 +1554,14 @@ private fun pollenLevel(value: Double): String = when {
     else -> "Very high"
 }
 
+private fun pollenAdvice(value: Double): String = when {
+    value < 1 -> "No pollen detected today."
+    value < 10 -> "Low pollen — minimal symptoms expected."
+    value < 35 -> "Moderate pollen — sensitive people may notice symptoms."
+    value < 90 -> "High pollen — allergy sufferers: keep windows closed and shower after being outdoors."
+    else -> "Very high pollen — allergy sufferers should limit outdoor exposure today."
+}
+
 @Composable
 private fun PollenCard(aqi: AirQuality) {
     val pollen = aqi.pollenTodayMax
@@ -1524,6 +1575,7 @@ private fun PollenCard(aqi: AirQuality) {
                 "🌼 ${top.key} pollen: ${pollenLevel(top.value)} (${top.value.roundToInt()} grains/m³ today)",
                 style = MaterialTheme.typography.bodyMedium
             )
+            Text(pollenAdvice(top.value), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             sorted.take(3).forEach { (name, value) ->
                 Text(
                     "$name ${value.roundToInt()} · ${pollenLevel(value)}",
@@ -1539,11 +1591,15 @@ private fun epochRangeLabel(start: Long, end: Long): String =
     "${epochTime(start, "h:mm a")}–${epochTime(end, "h:mm a")}"
 
 @Composable
-private fun SunArcCard(day: DayEntry?) {
+private fun SunArcCard(day: DayEntry?, latitude: Double, longitude: Double, hourly: List<HourEntry>) {
     if (day == null || day.sunriseEpoch <= 0 || day.sunsetEpoch <= day.sunriseEpoch) return
     val nowSec = System.currentTimeMillis() / 1000
     val fraction = ((nowSec - day.sunriseEpoch).toFloat() / (day.sunsetEpoch - day.sunriseEpoch)).coerceIn(0f, 1f)
     val daylightMins = ((day.sunsetEpoch - day.sunriseEpoch) / 60).toInt()
+    val dayDate = Instant.ofEpochSecond(day.epoch).atZone(ZoneId.systemDefault()).toLocalDate()
+    val twilight = remember(day.epoch, latitude, longitude) { civilTwilight(dayDate, latitude, longitude) }
+    val daylightEntries = hourly.filter { it.epoch in day.sunriseEpoch..day.sunsetEpoch && it.cloudCover != null }
+    val sunshineHours = daylightEntries.count { (it.cloudCover ?: 1.0) <= 0.5 }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Sun path", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -1581,10 +1637,17 @@ private fun SunArcCard(day: DayEntry?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                "🌆 Blue hour: ${epochRangeLabel(day.sunriseEpoch - 1800, day.sunriseEpoch)} · ${epochRangeLabel(day.sunsetEpoch, day.sunsetEpoch + 1800)}",
+                "🌆 Blue hour: ${epochRangeLabel(twilight.first ?: day.sunriseEpoch - 1800, day.sunriseEpoch)} · ${epochRangeLabel(day.sunsetEpoch, twilight.second ?: day.sunsetEpoch + 1800)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (daylightEntries.isNotEmpty()) {
+                Text(
+                    "☀️ Estimated sunshine ~${sunshineHours}h today",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -1675,18 +1738,38 @@ private fun TempHistoryCard(context: Context) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun TemperatureChartCard(
     hourly: List<HourEntry>,
+    units: String,
     selectedIndex: Int,
     onSelectedIndexChange: (Int) -> Unit
 ) {
-    val points = hourly.take(24).mapNotNull { entry -> entry.temperature?.let { entry.epoch to it } }
+    var metric by remember { mutableStateOf("temp") }
+    fun metricValue(entry: HourEntry): Double? = when (metric) {
+        "feels" -> entry.apparentTemperature ?: entry.temperature
+        "wind" -> entry.windSpeed
+        "pressure" -> entry.pressure
+        else -> entry.temperature
+    }
+    val points = hourly.take(24).mapNotNull { entry -> metricValue(entry)?.let { entry.epoch to it } }
     if (points.size < 2) return
     val lineColor = MaterialTheme.colorScheme.primary
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Temperature — next 24 hours", style = MaterialTheme.typography.titleSmall)
+            val metricLabel = when (metric) {
+                "feels" -> "Feels like"
+                "wind" -> "Wind"
+                "pressure" -> "Pressure"
+                else -> "Temperature"
+            }
+            Text("$metricLabel — next 24 hours", style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("temp" to "Temp", "feels" to "Feels like", "wind" to "Wind", "pressure" to "Pressure").forEach { (value, label) ->
+                    FilterChip(selected = metric == value, onClick = { metric = value; onSelectedIndexChange(-1) }, label = { Text(label) })
+                }
+            }
             Canvas(
                 Modifier.fillMaxWidth().height(110.dp).pointerInput(points.size) {
                     detectDragGestures(
@@ -1738,10 +1821,15 @@ private fun TemperatureChartCard(
             }
             Text(
                 if (selectedIndex in points.indices) {
-                    val (epoch, temp) = points[selectedIndex]
-                    val precip = hourly.getOrNull(selectedIndex)?.precipProbability
+                    val (epoch, value) = points[selectedIndex]
+                    val precip = hourly.firstOrNull { it.epoch == epoch }?.precipProbability
                         ?.let { if (it <= 1.0) (it * 100).roundToInt() else it.roundToInt() }
-                    "${epochTime(epoch, "h a")} · ${temp.roundToInt()}°" + (precip?.let { " · 💧$it%" } ?: "")
+                    val valueText = when (metric) {
+                        "wind" -> "${value.roundToInt()} ${if (units == "us" || units == "uk2") "mph" else if (units == "ca") "km/h" else "m/s"}"
+                        "pressure" -> "${value.roundToInt()} hPa"
+                        else -> "${value.roundToInt()}°"
+                    }
+                    "${epochTime(epoch, "h a")} · $valueText" + (precip?.let { " · 💧$it%" } ?: "")
                 } else {
                     "Drag to scrub · bars: precipitation chance · ${rainSoonText(hourly)}"
                 },
@@ -2182,6 +2270,73 @@ private fun windUnitFor(units: String): String = when (units) {
     "us", "uk2" -> "mph"
     "ca" -> "km/h"
     else -> "m/s"
+}
+
+/** Apparent solar altitude (degrees) at an epoch for lat/lon (low-precision
+ *  geocentric sun position, same algorithm family as moonRiseSet below). */
+private fun sunAltitudeAt(epoch: Long, latitude: Double, longitude: Double): Double {
+    fun norm360(x: Double): Double {
+        var v = x % 360.0
+        if (v < 0) v += 360.0
+        return v
+    }
+    val jd = epoch / 86400.0 + 2440587.5
+    val d = jd - 2451543.5
+    val w = 282.9404 + 4.70935E-5 * d
+    val e = 0.016709 - 1.151E-9 * d
+    val mDeg = norm360(356.0470 + 0.9856002585 * d)
+    val mRad = Math.toRadians(mDeg)
+    var eRad = mRad + e * kotlin.math.sin(mRad) * (1 + e * kotlin.math.cos(mRad))
+    repeat(3) {
+        eRad -= (eRad - e * kotlin.math.sin(eRad) - mRad) / (1 - e * kotlin.math.cos(eRad))
+    }
+    val xv = kotlin.math.cos(eRad) - e
+    val yv = kotlin.math.sqrt(1 - e * e) * kotlin.math.sin(eRad)
+    val lonDeg = norm360(Math.toDegrees(kotlin.math.atan2(yv, xv)) + w)
+    val eps = Math.toRadians(23.4393 - 3.563E-7 * d)
+    val lonRad = Math.toRadians(lonDeg)
+    val sinDec = kotlin.math.sin(eps) * kotlin.math.sin(lonRad)
+    val decRad = kotlin.math.asin(sinDec.coerceIn(-1.0, 1.0))
+    val raDeg = norm360(Math.toDegrees(kotlin.math.atan2(
+        kotlin.math.sin(lonRad) * kotlin.math.cos(eps),
+        kotlin.math.cos(lonRad)
+    )))
+    val gmst0Hours = ((lonDeg + 180.0) / 15.0) % 24.0
+    val utHours = (epoch % 86400) / 3600.0
+    var lst = (gmst0Hours + utHours + longitude / 15.0) % 24.0
+    if (lst < 0) lst += 24.0
+    var hourAngle = lst - raDeg / 15.0
+    hourAngle = ((hourAngle + 12.0) % 24.0 + 24.0) % 24.0 - 12.0
+    val latObs = Math.toRadians(latitude)
+    val sinAlt = kotlin.math.sin(decRad) * kotlin.math.sin(latObs) +
+        kotlin.math.cos(decRad) * kotlin.math.cos(latObs) * kotlin.math.cos(Math.toRadians(hourAngle * 15.0))
+    return Math.toDegrees(kotlin.math.asin(sinAlt.coerceIn(-1.0, 1.0)))
+}
+
+/** Civil twilight for a local date: (dawn, dusk) epochs when the sun's centre
+ *  crosses −6° altitude. Either may be null (e.g. high-latitude summer days). */
+private fun civilTwilight(date: LocalDate, latitude: Double, longitude: Double): Pair<Long?, Long?> {
+    val dayStart = date.atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+    var dawn: Long? = null
+    var dusk: Long? = null
+    var prevEpoch = dayStart
+    var prevAlt = sunAltitudeAt(prevEpoch, latitude, longitude)
+    var epoch = dayStart + 300
+    while (epoch <= dayStart + 86400) {
+        val alt = sunAltitudeAt(epoch, latitude, longitude)
+        if (dawn == null && prevAlt < -6.0 && alt >= -6.0) {
+            val frac = (-6.0 - prevAlt) / (alt - prevAlt)
+            dawn = prevEpoch + ((epoch - prevEpoch) * frac).toLong()
+        }
+        if (dusk == null && prevAlt >= -6.0 && alt < -6.0) {
+            val frac = (prevAlt + 6.0) / (prevAlt - alt)
+            dusk = prevEpoch + ((epoch - prevEpoch) * frac).toLong()
+        }
+        prevEpoch = epoch
+        prevAlt = alt
+        epoch += 300
+    }
+    return dawn to dusk
 }
 
 /** Approximate moonrise/moonset for a local date (low-precision geocentric

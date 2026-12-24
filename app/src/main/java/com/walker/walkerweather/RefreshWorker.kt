@@ -99,6 +99,74 @@ object AutoRefresh {
     fun setRainNotificationsEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("rain_notifications_enabled", enabled).apply()
     }
+
+    fun persistentEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("persistent_enabled", false)
+
+    fun setPersistentEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("persistent_enabled", enabled).apply()
+    }
+}
+
+/** Optional ongoing "current weather" shade notification (Breezy-style),
+ *  refreshed by the worker and by in-app refreshes while enabled. */
+object PersistentWeatherNotification {
+    private const val CHANNEL_ID = "current_weather"
+    private const val NOTIF_ID = 9100
+
+    fun update(context: Context, data: WeatherData, units: String) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(CHANNEL_ID, "Current weather", NotificationManager.IMPORTANCE_LOW)
+            channel.description = "Ongoing current conditions at a glance"
+            channel.setShowBadge(false)
+            manager.createNotificationChannel(channel)
+        }
+        val tempUnit = if (units == "us") "°F" else "°C"
+        val temp = data.currently["temperature"]?.toDoubleOrNull()?.let { "${kotlin.math.round(it).toInt()}$tempUnit" } ?: "—"
+        val condition = data.currently["summary"]?.ifBlank { null }
+            ?: (data.currently["icon"] ?: "").replace('-', ' ').replaceFirstChar { it.uppercase() }.ifBlank { "Weather" }
+        val today = data.daily.firstOrNull()
+        val parts = mutableListOf<String>()
+        today?.let { day ->
+            val hi = day.tempHigh?.let { "H ${kotlin.math.round(it).toInt()}°" }
+            val lo = day.tempLow?.let { "L ${kotlin.math.round(it).toInt()}°" }
+            listOfNotNull(hi, lo).takeIf { it.isNotEmpty() }?.let { parts += it.joinToString(" ") }
+        }
+        val nowEpoch = System.currentTimeMillis() / 1000
+        data.hourly.drop(1).firstOrNull { entry ->
+            entry.epoch in (nowEpoch + 1)..(nowEpoch + 12 * 3600) &&
+                ((entry.precipProbability?.let { if (it <= 1.0) it else it / 100.0 } ?: 0.0) >= 0.5)
+        }?.let { entry ->
+            val label = Instant.ofEpochSecond(entry.epoch).atZone(ZoneId.systemDefault())
+                .format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
+            parts += "Rain likely ~$label"
+        }
+        val openIntent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val openPi = PendingIntent.getActivity(context, 9201, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setContentTitle("$temp $condition")
+            .setContentText(parts.joinToString(" · "))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPi)
+            .setAutoCancel(false)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(NOTIF_ID, notification)
+        } catch (e: SecurityException) {
+            // POST_NOTIFICATIONS not granted yet.
+        }
+    }
+
+    fun clear(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(NOTIF_ID)
+    }
 }
 
 /** Severity ranking for the minimum-severity notification filter. */
@@ -154,6 +222,11 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
             val data = WeatherApi.parse(raw)
             WeatherApi.saveCache(ctx, raw)
             com.walker.walkerweather.widget.WalkerWeatherWidgetProvider.updateAll(ctx)
+            if (AutoRefresh.persistentEnabled(ctx)) {
+                PersistentWeatherNotification.update(ctx, data, units)
+            } else {
+                PersistentWeatherNotification.clear(ctx)
+            }
 
             val prefs = ctx.getSharedPreferences(AutoRefresh.PREFS, Context.MODE_PRIVATE)
             // Rain-starting notification: first upcoming hour at >=50% precip
@@ -300,7 +373,16 @@ class WeatherRefreshWorker(context: Context, params: WorkerParameters) : Corouti
                     }
                 }
             }
-            // Morning day preview: once per day, on the first worker run in the 7 AM hour.
+            // Alert cleared: active set went from non-empty to empty.
+            if (AutoRefresh.notificationsEnabled(ctx) && !previous.isNullOrBlank() && fingerprint.isBlank()) {
+                val title = "Weather alert ended ✅"
+                val body = "The active weather alert has cleared."
+                notify(ctx, title, body, ("cleared" + previous).hashCode())
+                if (AutoRefresh.speakEnabled(ctx) && !(AutoRefresh.honorDndEnabled(ctx) && Speaker.isDndOn(ctx))) {
+                    Speaker.speak(ctx, "$title. $body")
+                }
+            }
+            // Morning day preview: once per day, on the first worker run in the chosen preview hour.
             if (AutoRefresh.dayPreviewEnabled(ctx)) {
                 val todayDate = LocalDate.now()
                 if (LocalTime.now().hour == AutoRefresh.previewHour(ctx) && prefs.getString("last_preview_date", null) != todayDate.toString()) {

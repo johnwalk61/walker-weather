@@ -748,6 +748,11 @@ class WeatherRepository(context: Context) {
                     }
                 }.getOrNull()
             }
+            if (AutoRefresh.persistentEnabled(appContext)) {
+                PersistentWeatherNotification.update(appContext, data, units())
+            } else {
+                PersistentWeatherNotification.clear(appContext)
+            }
             _state.value = WeatherUiState(
                 data = data,
                 aqi = aqi,
